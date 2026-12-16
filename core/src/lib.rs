@@ -29,7 +29,7 @@ pub mod noise_gen;
 
 pub use cost::{predicted_fidelity, schedule_cost, IdleSlot};
 pub use dd_synth::synthesize_dd_sequence;
-pub use hurst::{estimate_hurst_dfa, estimate_local_hurst};
+pub use hurst::{dfa_fluctuation_curve, estimate_hurst_dfa, estimate_local_hurst};
 pub use noise_gen::generate_colored_noise;
 
 /// High-Level-Convenience-Funktion: aus einer rohen Kalibrierungszeitreihe direkt

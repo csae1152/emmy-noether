@@ -21,8 +21,14 @@ emmy-noether/
 │       ├── dd_synth.rs      Hurst-dependent DD sequence synthesis
 │       ├── cost.rs          noise-aware fidelity/cost function
 │       └── lib.rs           high-level API, ties all modules together
+├── link/                    `noether-link`: inter-module topology and
+│   └── src/                  telegate cost modeling for distributed /
+│                             modular architectures (near-field, v0.1)
 ├── pybindings/               PyO3 bindings -> Python module `emmy_noether`
 │   └── src/lib.rs
+├── benchmarks/
+│   └── stage1/              Stage 1 benchmark: do real calibration data
+│                             show long memory and a time-varying H(t)?
 ├── examples/
 │   └── qiskit_pass.py       a real Qiskit TransformationPass that uses
 │                             the Rust engine (demonstrated working)
@@ -88,9 +94,9 @@ into a product or a grant application):**
 
 ## Sensible Next Steps
 
-1. Test the DFA estimation against real Ramsey/echo calibration data (e.g.
-   from AQT or an IBM backend via Qiskit Runtime) -- does the estimated
-   H(t) match published values for the respective platform?
+1. Test the DFA estimation against real calibration data (e.g. from AQT or
+   an IBM backend via Qiskit Runtime) -- tooling for IBM daily calibration
+   history is in `benchmarks/stage1/` (see its README).
 2. Replace the DD synthesis heuristic with an actual filter-function
    optimization, or at least benchmark it against one.
 3. Seek collaboration with a noise-characterization group (e.g. IQOQI

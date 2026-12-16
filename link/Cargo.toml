@@ -1,0 +1,13 @@
+[package]
+name = "noether-link"
+version = "0.1.0"
+edition = "2021"
+description = "Inter-module topology and telegate cost modeling for distributed / modular quantum architectures (near-field regime, v0.1)"
+license = "MIT"
+
+[lib]
+name = "noether_link"
+path = "src/lib.rs"
+
+[dependencies]
+petgraph = "0.6"

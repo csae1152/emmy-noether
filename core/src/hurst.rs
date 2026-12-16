@@ -19,6 +19,31 @@
 /// `series`: die (bereits vom Mittelwert befreite, aber nicht notwendig stationaere) Zeitreihe.
 /// `min_window`, `max_window`: Fenstergroessen (in Samples) fuer die Fluktuationsanalyse.
 pub fn estimate_hurst_dfa(series: &[f64], min_window: usize, max_window: usize) -> Option<f64> {
+    let curve = dfa_fluctuation_curve(series, min_window, max_window)?;
+    if curve.len() < 2 {
+        return None;
+    }
+    // H = Steigung von log F(n) gegen log n (lineare Regression)
+    let log_n: Vec<f64> = curve.iter().map(|(n, _)| (*n as f64).ln()).collect();
+    let log_f: Vec<f64> = curve.iter().map(|(_, f)| f.ln()).collect();
+    let (slope, _intercept) = linear_fit_xy(&log_n, &log_f);
+    Some(slope)
+}
+
+/// Liefert die DFA-Fluktuationsfunktion F(n) als Paare (Fenstergroesse n, F(n)).
+///
+/// Nuetzlich zur Diagnose: Nur wenn log F(n) gegen log n ueber den gewaehlten
+/// Bereich annaehernd linear ist, ist ein einzelner Hurst-Exponent ueberhaupt
+/// eine sinnvolle Beschreibung. Knicke deuten auf Crossover zwischen
+/// Rauschregimen hin (z.B. kurzzeitig weiss, langzeitig persistent).
+///
+/// Gibt `None` zurueck, wenn die Reihe fuer den gewaehlten Fensterbereich zu
+/// kurz ist (Bedingung: `len >= 4 * max_window`, `min_window >= 4`).
+pub fn dfa_fluctuation_curve(
+    series: &[f64],
+    min_window: usize,
+    max_window: usize,
+) -> Option<Vec<(usize, f64)>> {
     if series.len() < max_window * 4 || min_window < 4 || max_window <= min_window {
         return None;
     }
@@ -34,9 +59,7 @@ pub fn estimate_hurst_dfa(series: &[f64], min_window: usize, max_window: usize) 
 
     // Schritt 2: fuer verschiedene Fenstergroessen n die mittlere quadratische
     // Fluktuation nach lokaler linearer Entrendung berechnen -> F(n)
-    let mut log_n = Vec::new();
-    let mut log_f = Vec::new();
-
+    let mut curve = Vec::new();
     let mut n = min_window;
     while n <= max_window {
         let num_windows = profile.len() / n;
@@ -58,19 +81,11 @@ pub fn estimate_hurst_dfa(series: &[f64], min_window: usize, max_window: usize) 
         }
         let f_n = (fluct_sq_sum / num_windows as f64).sqrt();
         if f_n > 0.0 {
-            log_n.push((n as f64).ln());
-            log_f.push(f_n.ln());
+            curve.push((n, f_n));
         }
         n = next_window(n);
     }
-
-    if log_n.len() < 2 {
-        return None;
-    }
-
-    // Schritt 3: H = Steigung von log F(n) gegen log n (lineare Regression)
-    let (slope, _intercept) = linear_fit_xy(&log_n, &log_f);
-    Some(slope)
+    Some(curve)
 }
 
 /// Schaetzt einen zeitabhaengigen (lokalen) Hurst-Exponenten H(t) via gleitendem Fenster.
@@ -151,6 +166,20 @@ mod tests {
             h_pers > h_white,
             "erwartet: persistentes Rauschen (H_ziel=0.9) hat groesseres geschaetztes H als weisses (H_ziel=0.5); h_white={h_white} h_pers={h_pers}"
         );
+    }
+
+    #[test]
+    fn fluctuation_curve_is_monotone_for_noise() {
+        let series = generate_colored_noise(2048, 0.7, 3);
+        let curve = dfa_fluctuation_curve(&series, 8, 256).unwrap();
+        assert!(curve.len() >= 2);
+        assert!(curve.last().unwrap().1 > curve.first().unwrap().1);
+    }
+
+    #[test]
+    fn fluctuation_curve_rejects_short_series() {
+        let series = vec![0.0; 100];
+        assert!(dfa_fluctuation_curve(&series, 8, 64).is_none());
     }
 
     #[test]

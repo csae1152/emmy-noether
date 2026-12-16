@@ -29,6 +29,17 @@ fn estimate_hurst(series: Vec<f64>, dfa_min: usize, dfa_max: usize) -> PyResult<
     Ok(emmy_noether_core::estimate_hurst_dfa(&series, dfa_min, dfa_max))
 }
 
+/// DFA-Fluktuationsfunktion F(n) als Liste von (n, F(n)) -- zur Diagnose,
+/// ob log F(n) vs. log n linear ist (sonst ist ein einzelnes H fragwuerdig).
+#[pyfunction]
+fn dfa_fluctuation_curve(
+    series: Vec<f64>,
+    dfa_min: usize,
+    dfa_max: usize,
+) -> PyResult<Option<Vec<(usize, f64)>>> {
+    Ok(emmy_noether_core::dfa_fluctuation_curve(&series, dfa_min, dfa_max))
+}
+
 /// Erzeugt eine an den geschaetzten Hurst-Exponenten angepasste
 /// Dynamical-Decoupling-Pulssequenz (Zeitstempel innerhalb (0, total_time)).
 #[pyfunction]
@@ -73,13 +84,22 @@ fn predicted_fidelity(idle_time: f64, tau_phi: f64, h: f64) -> PyResult<f64> {
     Ok(emmy_noether_core::predicted_fidelity(idle_time, tau_phi, h))
 }
 
+/// Synthetisches 1/f^beta-Rauschen mit Ziel-Hurst-Exponenten -- fuer
+/// Validierung des Schaetzers (Bias/Varianz bei kurzen Reihen).
+#[pyfunction]
+fn generate_colored_noise(n: usize, target_hurst: f64, seed: u64) -> PyResult<Vec<f64>> {
+    Ok(emmy_noether_core::generate_colored_noise(n, target_hurst, seed))
+}
+
 /// Python-Modul-Definition.
 #[pymodule]
-fn emmy_noether(_py: Python, m: &PyModule) -> PyResult<()> {
+fn emmy_noether(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(estimate_local_hurst, m)?)?;
     m.add_function(wrap_pyfunction!(estimate_hurst, m)?)?;
+    m.add_function(wrap_pyfunction!(dfa_fluctuation_curve, m)?)?;
     m.add_function(wrap_pyfunction!(synthesize_dd_sequence, m)?)?;
     m.add_function(wrap_pyfunction!(dd_sequence_from_calibration, m)?)?;
     m.add_function(wrap_pyfunction!(predicted_fidelity, m)?)?;
+    m.add_function(wrap_pyfunction!(generate_colored_noise, m)?)?;
     Ok(())
 }

@@ -1,0 +1,5 @@
+target/
+__pycache__/
+*.so
+benchmarks/stage1/data/
+benchmarks/stage1/results/

@@ -1,3 +1,3 @@
 [workspace]
-members = ["core", "pybindings"]
+members = ["core", "link", "pybindings"]
 resolver = "2"

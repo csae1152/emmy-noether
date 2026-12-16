@@ -1,0 +1,6 @@
+qiskit-ibm-runtime>=0.40
+numpy
+pandas
+scipy
+matplotlib
+maturin
