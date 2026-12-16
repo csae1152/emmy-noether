@@ -18,7 +18,9 @@ emmy-noether/
 │   └── src/
 │       ├── hurst.rs         DFA estimation of the (local) Hurst exponent
 │       ├── noise_gen.rs     synthetic colored noise (for testing)
-│       ├── dd_synth.rs      Hurst-dependent DD sequence synthesis
+│       ├── dd_synth.rs      DD planning: plan_dd / plan_dd_robust (v1),
+│       │                     legacy heuristic synthesize_dd_sequence (v0)
+│       ├── filter_fn.rs     filter-function model of DD under 1/f^beta noise
 │       ├── cost.rs          noise-aware fidelity/cost function
 │       └── lib.rs           high-level API, ties all modules together
 ├── link/                    `noether-link`: inter-module topology and
@@ -27,11 +29,14 @@ emmy-noether/
 ├── pybindings/               PyO3 bindings -> Python module `emmy_noether`
 │   └── src/lib.rs
 ├── benchmarks/
-│   └── stage1/              Stage 1 benchmark: do real calibration data
-│                             show long memory and a time-varying H(t)?
+│   ├── stage1/              Stage 1 benchmark: do real calibration data
+│   │                         show long memory and a time-varying H(t)?
+│   └── stage2_dd/           Stage 2 benchmark: noise-aware DD vs Qiskit's
+│                             default under 1/f noise (filter functions)
 ├── examples/
-│   └── qiskit_pass.py       a real Qiskit TransformationPass that uses
-│                             the Rust engine (demonstrated working)
+│   └── noise_aware_dd_pass.py  Qiskit TransformationPass: replaces each idle
+│                             window by the DD sequence plan_dd_robust picks
+│                             (logically equivalent, checked by unitary)
 └── README.md                 this document
 ```
 
@@ -56,41 +61,38 @@ cargo build --release
 # which handles naming/wheel packaging automatically)
 ```
 
-Qiskit integration example (requires Qiskit >= 2.0):
+Qiskit integration example (requires Qiskit >= 2.0 and `qiskit-ibm-runtime`
+for the fake backend):
 
 ```bash
-cd examples
-cp ../target/release/libemmy_noether.so ./emmy_noether.so
-python3 qiskit_pass.py
+cd pybindings && maturin develop --release && cd ..
+python examples/noise_aware_dd_pass.py
 ```
-
-All three steps were actually executed while building this prototype and
-work end-to-end (12/12 Rust tests passing, PyO3 module importable, Qiskit
-pass runs and visibly inserts pulses into the circuit).
 
 ## What Is ACTUALLY Validated Here -- and What Is Not
 
-**Validated (via tests/execution in this PoC):**
-- The DFA implementation reliably distinguishes between synthetic white
-  noise (H ~ 0.5) and synthetic persistent noise (target H 0.9 -> estimated
-  H clearly higher).
-- The DD synthesis produces larger pulse spacing for higher estimated H and
-  respects the hardware minimum pulse gap.
-- The entire pipeline (calibration series -> H estimation -> DD sequence ->
-  Qiskit pass) runs through technically end-to-end.
+**Validated:**
+- The DFA estimator: bias < 0.03 and sd ~0.05 at 365 points; the Stage 1
+  pipeline recovers known ground truth on synthetic data
+  (`benchmarks/stage1`).
+- The filter-function model: two independent implementations (numpy and
+  Rust) agree to 0.01 %; known limits reproduced (Ramsey scaling
+  T^(1+beta), no DD benefit for white noise).
+- DD planning (`plan_dd_robust`): in a filter-function benchmark under
+  1/f^beta noise it beats Qiskit's default [X, X] by a median of 17 %
+  (up to 68 %) for H > 0.5, and is never more than 3 % worse
+  (`benchmarks/stage2_dd`).
+- The Qiskit pass leaves the logical circuit unchanged (unitary check).
 
-**NOT validated (this is the honest core to keep in mind before turning this
-into a product or a grant application):**
-- The relationship H -> pulse spacing (`dd_synth.rs`) is a plausible but
-  self-constructed heuristic -- not an optimal sequence derived from a
-  filter-function analysis.
-- The stretching exponent p(H) = 2H in `cost.rs` is a simplifying model
-  assumption, not a formula taken from the cited papers.
-- Only SYNTHETIC test data has been used so far, no real calibration
-  measurements from actual hardware (AQT, IBM, etc.).
-- There is not yet a comparison against a real baseline compiler pass (e.g.
-  Qiskit's PadDynamicalDecoupling) on real or simulated hardware with a
-  noise model.
+**NOT validated:**
+- Any of this on real hardware. The DD benchmark is a model: ideal
+  instantaneous pulses, pure dephasing, a single power law.
+- Whether real calibration data show long memory / time-varying H
+  (Stage 1 on IBM data is pending).
+- The stretching exponent p(H) = 2H in `cost.rs` remains a simplifying
+  assumption.
+- The legacy heuristic `synthesize_dd_sequence` was shown to be worse than
+  Qiskit's default in half the benchmark scenarios; use `plan_dd_robust`.
 
 ## Sensible Next Steps
 

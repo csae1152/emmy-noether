@@ -68,8 +68,18 @@ mod tests {
     #[test]
     fn schedule_cost_sums_correctly() {
         let slots = vec![
-            IdleSlot { qubit: 0, idle_time: 5.0, tau_phi: 40.0, local_hurst: 0.6 },
-            IdleSlot { qubit: 1, idle_time: 15.0, tau_phi: 40.0, local_hurst: 0.8 },
+            IdleSlot {
+                qubit: 0,
+                idle_time: 5.0,
+                tau_phi: 40.0,
+                local_hurst: 0.6,
+            },
+            IdleSlot {
+                qubit: 1,
+                idle_time: 15.0,
+                tau_phi: 40.0,
+                local_hurst: 0.8,
+            },
         ];
         let cost = schedule_cost(&slots);
         let expected = (1.0 - predicted_fidelity(5.0, 40.0, 0.6))
