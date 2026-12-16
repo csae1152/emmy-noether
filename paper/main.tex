@@ -1,0 +1,375 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=2.5cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage[skip=6pt,font=small]{caption}
+\emergencystretch=3em
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[colorlinks=true,linkcolor=blue!60!black,citecolor=blue!60!black,urlcolor=blue!60!black]{hyperref}
+
+% Placeholder marker for parts that depend on the real IBM data.
+% Remove the definition's colour (or the markers) before submission.
+\newcommand{\todo}[1]{\textcolor{red}{[TODO: #1]}}
+\newcommand{\res}[1]{\textcolor{red}{\textbf{#1}}}
+
+\title{Long-range temporal correlations and\\
+time-varying Hurst exponents in\\
+superconducting qubit calibration data}
+\author{Helmut Steiner\\
+\small Independent researcher, Innsbruck, Austria\\
+\small \texttt{private.helmut.steiner@gmail.com}}
+\date{\todo{date} --- DRAFT}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Noise-aware quantum compilers typically treat the calibration data of a
+quantum processor as a snapshot: each recalibration replaces the previous
+values, and the history is discarded. Whether that history carries
+information --- in particular, whether qubit parameters exhibit long-range
+temporal correlations and whether the strength of these correlations itself
+changes over time --- has, to our knowledge, not been tested systematically
+on publicly available hardware data. Multifractional models with a
+time-varying Hurst exponent $H(t)$ have recently been proposed for qubit
+noise on theoretical grounds, but without empirical validation. We analyse
+\todo{one year} of daily calibration records of \todo{$N$} qubits on
+\todo{backend(s)} and test two hypotheses against explicit null models:
+(A) long memory, i.e.\ a detrended-fluctuation exponent $\alpha > 1/2$, tested
+against shuffle surrogates; and (B) a time-varying $H(t)$, tested against
+synthetic series with constant $H$ that account for estimator variance.
+Before analysis, level shifts caused by maintenance and thermal cycles are
+removed by change-point segmentation, which would otherwise produce spurious
+persistence. We validate the full pipeline on synthetic data with known
+ground truth. On the hardware data we find \res{[RESULT A]} and
+\res{[RESULT B]}. We discuss implications for calibration-aware dynamical
+decoupling and qubit routing.
+\end{abstract}
+
+% ---------------------------------------------------------------------------
+\section{Introduction}
+% ---------------------------------------------------------------------------
+
+The performance of superconducting quantum processors is limited not only
+by the average quality of their qubits but by its instability over time.
+Energy-relaxation times $T_1$ fluctuate by up to an order of magnitude on
+timescales from seconds to days, driven predominantly by near-resonant
+two-level-system (TLS) defects whose frequencies diffuse
+\cite{Muller2015,Klimov2018,Burnett2019,Carroll2022}. The resulting noise is
+broadly of $1/f^\beta$ type \cite{Paladino2014}, which implies correlations
+that decay as a power law rather than exponentially.
+
+Quantum compilers increasingly use calibration data to make noise-aware
+decisions --- choosing physical qubits, routing two-qubit interactions
+around poor couplers \cite{Li2019}, and inserting dynamical-decoupling (DD)
+sequences into idle periods \cite{Viola1999}. In current practice, these
+decisions use the most recent calibration snapshot only. If calibration
+parameters carry long-range memory, the history of a qubit contains
+predictive information that a snapshot discards. If, moreover, the
+\emph{character} of that memory changes over time, a single stationary noise
+model is insufficient and a multifractional description becomes
+appropriate.
+
+Such a description --- memory multi-fractional Brownian motion (mmfBm) with a
+time-dependent Hurst exponent $H(t)$ --- has recently been proposed for charge
+noise in superconducting qubits \cite{UlHaq2025,UlHaq2026}. These works are
+theoretical and simulation-based. To our knowledge, the basic empirical
+premise --- that $H$ measurably varies in time on real hardware, beyond what
+estimation noise alone produces --- has not been tested.
+
+This paper provides such a test on publicly available calibration histories.
+Our contributions are:
+\begin{enumerate}
+  \item A reproducible pipeline that converts raw calibration histories into
+        equidistant series, removes level shifts, and estimates global and
+        local scaling exponents by detrended fluctuation analysis (DFA).
+  \item Two hypothesis tests with explicit null models: shuffle surrogates
+        for long memory, and constant-$H$ synthetic surrogates for
+        time-variation of $H$, with false-discovery-rate control across
+        qubits.
+  \item A validation of estimator bias and variance at the short series
+        lengths that daily calibration data provide, and an end-to-end test on
+        synthetic data with known ground truth.
+  \item Results for \todo{backend(s)} \res{[summary]}.
+\end{enumerate}
+All code, including the Rust implementation of the estimator, is open
+source (Section~\ref{sec:code}).
+
+% ---------------------------------------------------------------------------
+\section{Background}
+% ---------------------------------------------------------------------------
+
+\paragraph{Fractional noise and the Hurst exponent.}
+Fractional Brownian motion $B_H(t)$ \cite{Mandelbrot1968} is the Gaussian
+process with stationary increments and covariance
+$\mathbb{E}[B_H(t)B_H(s)] = \tfrac12(|t|^{2H}+|s|^{2H}-|t-s|^{2H})$.
+Its increments, fractional Gaussian noise (fGn), have autocorrelation
+$\rho(k) \sim H(2H-1)\,k^{2H-2}$ for large lags $k$ and power spectrum
+$S(f)\propto f^{-\beta}$ with $\beta = 2H-1$. For $H=1/2$ the increments are
+uncorrelated; $H>1/2$ indicates persistence (long memory), $H<1/2$
+anti-persistence.
+
+\paragraph{Multifractional extensions.}
+Multifractional Brownian motion replaces the constant $H$ by a function
+$H(t)$, allowing the local regularity and correlation strength to drift.
+The mmfBm model of \cite{UlHaq2025,UlHaq2026} additionally introduces a
+memory kernel. For the purpose of this paper, the operational distinction is
+simple: under a constant-$H$ model, local estimates $\hat H(t)$ fluctuate only
+due to finite-sample estimation error; under a multifractional model they
+fluctuate more.
+
+\paragraph{Detrended fluctuation analysis.}
+DFA \cite{Peng1994,Kantelhardt2001} estimates scaling exponents robustly
+against slow trends. Given a series $x_1,\dots,x_N$, form the profile
+$Y(i)=\sum_{j\le i}(x_j-\bar x)$, divide it into windows of length $n$,
+subtract a least-squares linear fit in each window, and compute the
+root-mean-square residual $F(n)$. For fGn-like input $F(n)\propto n^{\alpha}$ with
+$\alpha=H$; for fBm-like (non-stationary) input $\alpha = H+1$. We therefore
+read $\alpha\approx 1/2$ as no memory, $1/2<\alpha<1$ as stationary long
+memory, and $\alpha>1$ as drift-dominated non-stationarity.
+
+% ---------------------------------------------------------------------------
+\section{Data}
+% ---------------------------------------------------------------------------
+
+IBM Quantum recalibrates its processors approximately daily and exposes the
+historical backend properties through the \texttt{qiskit-ibm-runtime}
+interface, via the method
+\texttt{IBMBackend.properties} with a \texttt{datetime} argument. For each day in
+the observation window we retrieve the most recent snapshot and record, per
+qubit, $T_1$, $T_2$, the readout error and the error of the single-qubit
+$\sqrt{X}$ gate. Duplicate snapshots (days without recalibration) are
+discarded.
+
+\todo{Table: backends, processor family, number of qubits, observation
+window, number of distinct snapshots, fraction of missing days.}
+
+% ---------------------------------------------------------------------------
+\section{Methods}
+\label{sec:methods}
+% ---------------------------------------------------------------------------
+
+\subsection{Preprocessing}
+\begin{enumerate}
+  \item \emph{Equidistant series.} Multiple calibrations per day are reduced
+        to the last one. Gaps of up to 3 days are linearly interpolated;
+        at longer gaps the series is split and the longest contiguous segment
+        is retained. Series shorter than 120 days are excluded.
+  \item \emph{Transformation.} All four quantities are positive and
+        fluctuate multiplicatively; we analyse their logarithms. Outliers
+        beyond the median $\pm 6$ robust standard deviations (MAD-based) are
+        clipped.
+  \item \emph{Level shifts.} Maintenance, firmware changes and thermal
+        cycles cause abrupt shifts in the mean, which inflate $\alpha$ and
+        would be mistaken for persistence. We detect them by binary
+        segmentation on the mean \cite{Truong2020} with minimum segment length
+        20 days and penalty $8\,\hat\sigma^2\log N$, where $\hat\sigma$ is the
+        MAD-based standard deviation of the whole series, and subtract the
+        segment means. Estimating $\hat\sigma$ from first differences, as is
+        common, gives a far smaller value for persistent series and leads to
+        over-segmentation that removes genuine long memory; the choice of
+        penalty is calibrated on synthetic data in Section~\ref{sec:validation}.
+        We report results both with and without this step.
+\end{enumerate}
+
+\subsection{Test A: long memory}
+For each series we estimate $\hat\alpha$ by DFA with window sizes from 4 to
+$N/4$ on a logarithmic grid. The null hypothesis of no temporal correlation is
+tested with $M_A$ random permutations of the series \cite{Theiler1992}, which
+preserve the marginal distribution exactly but destroy all temporal order.
+The one-sided $p$-value is $p=(1+\#\{\hat\alpha_{\text{surr}}\ge\hat\alpha\})/(1+M_A)$.
+
+\subsection{Test B: time-varying Hurst exponent}
+Local exponents $\hat H(t)$ are estimated by DFA in sliding windows of 120
+days with step 30 days. The test statistic is the standard deviation of the
+local estimates, $s = \operatorname{sd}[\hat H(t)]$. Under the null hypothesis
+of a constant exponent, $s$ reflects estimator variance only. We generate
+$M_B$ synthetic series of the same length with constant $H=\hat\alpha$ (clipped
+to $[0.1,0.95]$), compute $s$ for each, and obtain a one-sided $p$-value as
+above. This test therefore asks precisely whether a multifractional model is
+warranted over a monofractional one.
+
+\subsection{Multiple testing}
+Each quantity yields one test per qubit. We control the false discovery rate
+at $q=0.05$ with the Benjamini--Hochberg procedure \cite{Benjamini1995},
+separately for each quantity and each test. Note that permutation $p$-values
+are bounded below by $1/(1+M)$; with $m$ tests, a discovery requires
+$1/(1+M)\le q\,k/m$ for some $k$. We use $M_A=\todo{1000}$ and
+$M_B=\todo{500}$ so that this resolution limit does not mask effects.
+
+% ---------------------------------------------------------------------------
+\section{Validation on synthetic data}
+\label{sec:validation}
+% ---------------------------------------------------------------------------
+
+\paragraph{Estimator bias and variance.}
+Daily data yield only a few hundred points per qubit. Table~\ref{tab:estimator}
+and Fig.~\ref{fig:estimator} show the DFA estimator applied to 200 synthetic
+$1/f^\beta$ series per configuration. At $N=365$ the bias is below $0.03$ and
+the standard deviation about $0.05$ across $H\in[0.5,0.9]$, which is
+sufficient to distinguish white noise ($\alpha\approx0.5$) from moderate
+persistence at the level of individual qubits. A small positive bias at
+$H=0.5$ is accounted for by the surrogate tests, which use the same estimator.
+
+\begin{table}[ht]
+\centering
+\caption{DFA estimator on synthetic series of length $N$ with known $H$
+(200 replicates each): mean estimate and standard deviation.}
+\label{tab:estimator}
+\begin{tabular}{c ccc ccc}
+\toprule
+ & \multicolumn{2}{c}{$N=180$} & \multicolumn{2}{c}{$N=365$} & \multicolumn{2}{c}{$N=730$} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}
+$H$ & mean & sd & mean & sd & mean & sd \\
+\midrule
+0.5 & 0.532 & 0.065 & 0.527 & 0.045 & 0.512 & 0.038 \\
+0.6 & 0.612 & 0.072 & 0.612 & 0.050 & 0.600 & 0.043 \\
+0.7 & 0.698 & 0.078 & 0.701 & 0.054 & 0.692 & 0.047 \\
+0.8 & 0.787 & 0.084 & 0.794 & 0.059 & 0.786 & 0.051 \\
+0.9 & 0.880 & 0.089 & 0.890 & 0.063 & 0.883 & 0.054 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.55\linewidth]{figures/validation/estimator_validation.png}
+\caption{DFA estimate versus true $H$ for synthetic series of 180, 365 and
+730 points (mean $\pm$ one standard deviation).}
+\label{fig:estimator}
+\end{figure}
+
+\paragraph{End-to-end test with known ground truth.}
+We generated a synthetic data set in the same format as the hardware data
+(24 qubits, 400 days) with four quantities of known structure: a white-noise
+control ($H=0.5$); a persistent series ($H=0.75$) with two artificial level
+shifts; a persistent series ($H=0.70$) with missing days; and a series whose
+exponent changes from $0.55$ to $0.90$ halfway through. Table~\ref{tab:groundtruth}
+shows that the pipeline recovers each property: the white-noise control is
+never flagged; level shifts are detected and their removal restores the
+true exponent (raw $\hat\alpha=0.90$, corrected $0.73$, true $0.75$); and
+time-variation of $H$ is detected only in the series that has it.
+During development, a level-shift penalty based on first differences removed
+on average 4.4 shifts where 2 were present and depressed $\hat\alpha$ to
+$0.65$, which motivated the MAD-based penalty.
+
+\begin{table}[ht]
+\centering
+\caption{Pipeline applied to synthetic data with known ground truth
+(24 series per quantity, $M_A=200$, $M_B=100$, BH $q=0.05$).}
+\label{tab:groundtruth}
+\small
+\begin{tabular}{l l c c c c}
+\toprule
+ & Ground truth & $\hat\alpha$ raw & $\hat\alpha$ corr. & Memory & $H(t)$ var. \\
+\midrule
+control & white, $H=0.5$ & 0.53 & 0.53 & 0\,\% & 0\,\% \\
+A & $H=0.75$ + 2 shifts & 0.90 & 0.73 & 100\,\% & 0\,\% \\
+B & $H=0.70$ + gaps & 0.68 & 0.68 & 92\,\% & 0\,\% \\
+C & $H$: $0.55\to0.90$ & 0.74 & 0.74 & 100\,\% & 71\,\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{figures/demo/local_hurst_examples.png}
+\caption{Synthetic quantity C: log-series (left) and local DFA exponent
+$\hat H(t)$ in 120-day windows (right). The built-in change of $H$ from
+0.55 to 0.90 is recovered.}
+\label{fig:demo-local}
+\end{figure}
+
+% ---------------------------------------------------------------------------
+\section{Results}
+% ---------------------------------------------------------------------------
+
+\todo{Fig.: distribution of $\hat\alpha$ per quantity, raw vs.\ corrected,
+with white-noise reference band (file \texttt{alpha\_\allowbreak distribution.png}).}
+
+\todo{Table: per quantity --- number of series, median $\hat\alpha$ raw and
+corrected, fraction significant for test A and test B, number of detected
+level shifts.}
+
+\todo{Fig.: example fluctuation functions $F(n)$; check log--log linearity
+and crossovers (file \texttt{fluctuation\_\allowbreak curves.png}).}
+
+\todo{Fig.: local $\hat H(t)$ for the qubits with the strongest
+time-variation (file \texttt{local\_hurst\_\allowbreak examples.png}).}
+
+\todo{Are level shifts synchronised across qubits (device-wide events) or
+local? Compare with Ref.~\cite{Burnett2019}, who found $T_1$ fluctuations to be
+local to each qubit.}
+
+% ---------------------------------------------------------------------------
+\section{Discussion}
+% ---------------------------------------------------------------------------
+
+\paragraph{Interpretation.} \todo{Depends on results. Three scenarios:
+(i) $\alpha\approx0.5$ --- daily calibration values are effectively
+independent at day-to-month scales; snapshot-based compilation loses nothing
+at this scale. (ii) $\alpha>0.5$ but $H$ constant --- a monofractional (fBm)
+model suffices; history improves prediction of the next calibration.
+(iii) $H$ time-varying --- multifractional models are warranted and noise
+models should be re-estimated adaptively.}
+
+\paragraph{Implications for compilation.}
+If calibration parameters carry long memory, a compiler can use the
+calibration history, not only the latest snapshot, to estimate the expected
+quality of qubits and couplers at execution time, and to weight how much
+trust to place in a single calibration. If the exponent varies in time, DD
+sequences optimised for a fixed noise spectrum become mismatched; an
+adaptive scheme that re-estimates $H(t)$ and selects sequences accordingly is
+a natural extension, which we are developing in a companion open-source
+library.
+
+\paragraph{Limitations.}
+\begin{itemize}
+  \item \emph{Timescale.} Daily data probe correlations from days to months.
+        DD acts on microsecond to millisecond idle windows. Long memory at
+        long timescales is consistent with, but does not prove, $1/f$
+        behaviour at short timescales; high-resolution repeated measurements
+        \cite{Klimov2018,Carroll2022,Agarwal2025} are needed to connect the
+        two.
+  \item \emph{Measurement noise.} Each daily value is itself an estimate.
+        Additive white estimation noise biases $\alpha$ towards $0.5$; our
+        results are therefore conservative with respect to test A.
+  \item \emph{Opaque recalibration.} The vendor's calibration procedure may
+        itself introduce structure (e.g.\ smoothing or partial updates),
+        which cannot be fully separated from physical fluctuations.
+  \item \emph{Platform.} We analyse superconducting devices only. Trapped-ion
+        calibration histories are, to our knowledge, not publicly available.
+\end{itemize}
+
+% ---------------------------------------------------------------------------
+\section{Conclusion}
+% ---------------------------------------------------------------------------
+
+\todo{Two to three sentences: what was found, what it means for noise-aware
+compilation, next step (high-resolution data, trapped ions).}
+
+% ---------------------------------------------------------------------------
+\section*{Code and data availability}
+\label{sec:code}
+% ---------------------------------------------------------------------------
+
+The estimator is implemented in Rust (\texttt{emmy-noether-core}) and
+exposed to Python via PyO3. The data retrieval, analysis and figure scripts
+are in \texttt{benchmarks/stage1} of
+\url{https://github.com/csae1152/emmy-noether} \todo{tag/commit}. The
+retrieved calibration histories are archived at \todo{Zenodo DOI}.
+
+\section*{Acknowledgements}
+\todo{e.g.\ IBM Quantum access; anyone who gave feedback.}
+
+\bibliographystyle{unsrtnat}
+\bibliography{refs}
+
+\end{document}

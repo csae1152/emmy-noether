@@ -54,9 +54,9 @@ def main() -> None:
         ax.errorbar(g["h_true"], g["h_mean"], yerr=g["h_std"], marker="o", capsize=3, label=f"n = {n}")
     lim = [0.4, 1.0]
     ax.plot(lim, lim, "k--", lw=1, label="ideal")
-    ax.set_xlabel("wahres H (Synthese)")
-    ax.set_ylabel("geschaetztes DFA-alpha (Mittel ± 1σ)")
-    ax.set_title("DFA-Schaetzer bei kurzen Reihen")
+    ax.set_xlabel("true H (synthetic)")
+    ax.set_ylabel("estimated DFA alpha (mean ± 1σ)")
+    ax.set_title("DFA estimator on short series")
     ax.legend()
     fig.tight_layout()
     fig.savefig(os.path.join(args.out, "estimator_validation.png"), dpi=130)

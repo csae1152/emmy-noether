@@ -134,13 +134,13 @@ def plots(res: pd.DataFrame, keep: dict, outdir: str, args) -> None:
     for ax, param in zip(axes[0], params):
         g = res[res["param"] == param]
         bins = np.linspace(0.2, 1.4, 31)
-        ax.hist(g["alpha_raw"].dropna(), bins=bins, alpha=0.45, label="roh")
-        ax.hist(g["alpha_ls"].dropna(), bins=bins, alpha=0.65, label="ohne Spruenge")
-        ax.axvspan(0.0, wn_q95, color="grey", alpha=0.15, label="weisses Rauschen (≤95 %)")
+        ax.hist(g["alpha_raw"].dropna(), bins=bins, alpha=0.45, label="raw")
+        ax.hist(g["alpha_ls"].dropna(), bins=bins, alpha=0.65, label="level shifts removed")
+        ax.axvspan(0.0, wn_q95, color="grey", alpha=0.15, label="white noise (≤95th pct.)")
         ax.axvline(0.5, color="k", ls="--", lw=1)
         ax.set_title(param)
         ax.set_xlabel("DFA-alpha")
-    axes[0][0].set_ylabel("Anzahl Qubits")
+    axes[0][0].set_ylabel("number of qubits")
     axes[0][0].legend(fontsize=8)
     fig.tight_layout()
     fig.savefig(os.path.join(outdir, "alpha_distribution.png"), dpi=130)
@@ -159,7 +159,7 @@ def plots(res: pd.DataFrame, keep: dict, outdir: str, args) -> None:
                 n, F = zip(*curve)
                 ax.loglog(n, F, "o-", ms=3, label=f"q{r['qubit']} α={r['alpha_ls']:.2f}")
         ax.set_title(f"{param}: F(n)")
-        ax.set_xlabel("Fenster n [Tage]")
+        ax.set_xlabel("window n [days]")
         ax.legend(fontsize=7)
     fig.tight_layout()
     fig.savefig(os.path.join(outdir, "fluctuation_curves.png"), dpi=130)
@@ -174,7 +174,7 @@ def plots(res: pd.DataFrame, keep: dict, outdir: str, args) -> None:
             row[0].plot(idx, x, lw=0.8)
             for b in breaks:
                 row[0].axvline(idx[b], color="r", lw=0.8, alpha=0.6)
-            row[0].set_title(f"{r['param']} q{r['qubit']} (log), rot = Niveau-Sprung", fontsize=9)
+            row[0].set_title(f"{r['param']} q{r['qubit']} (log), red = level shift", fontsize=9)
             lh = local_h(x_ls, args.window, args.step)
             centers = [idx[args.window // 2 + k * args.step] for k in range(len(lh))]
             row[1].plot(centers, lh, "o-")
@@ -182,7 +182,7 @@ def plots(res: pd.DataFrame, keep: dict, outdir: str, args) -> None:
             row[1].set_ylim(0, 1.3)
             for a in row:
                 a.tick_params(axis="x", labelrotation=30, labelsize=8)
-            row[1].set_title(f"lokales H(t), Fenster {args.window} d · p = {r['p_timevar']:.3f}", fontsize=9)
+            row[1].set_title(f"local H(t), window {args.window} d · p = {r['p_timevar']:.3f}", fontsize=9)
         fig.tight_layout()
         fig.savefig(os.path.join(outdir, "local_hurst_examples.png"), dpi=130)
         plt.close(fig)
