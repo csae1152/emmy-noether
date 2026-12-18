@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Stufe 1, Schritt 0: Wie gut ist der DFA-Schaetzer bei KURZEN Reihen?
+"""Stage 1, step 0: How good is the DFA estimator on SHORT series?
 
-IBM liefert ca. eine Kalibrierung pro Tag -> 180-730 Punkte pro Qubit.
-Bevor man echte Daten interpretiert, muss man wissen, wie stark der
-Schaetzer bei dieser Laenge verzerrt ist und wie stark er streut.
+IBM provides about one calibration per day -> 180-730 points per qubit.
+Before interpreting real data, one needs to know how strongly the estimator
+is biased at this length and how much it scatters.
 
-Erzeugt synthetisches Rauschen mit bekanntem H (emmy_noether.generate_colored_noise)
-und schaetzt es mit derselben DFA-Konfiguration wie analyze_hurst.py.
+Generates synthetic noise with known H (emmy_noether.generate_colored_noise)
+and estimates it with the same DFA configuration as analyze_hurst.py.
 
     python validate_estimator.py --out results/validation
 """

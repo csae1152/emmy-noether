@@ -2,7 +2,7 @@
 name = "emmy-noether-core"
 version = "0.1.0"
 edition = "2021"
-description = "Proof-of-concept: fraktale/langzeit-korrelierte Rauschmodellierung (mmfBm-inspiriert) fuer noise-aware Quantencompiler-Passes"
+description = "Proof of concept: fractal / long-range correlated noise modelling (mmfBm-inspired) for noise-aware quantum compiler passes"
 license = "MIT"
 
 [lib]

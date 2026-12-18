@@ -1,28 +1,26 @@
-//! Rauschbewusste Kostenfunktion, die anstelle einer reinen Gate-Count-Heuristik
-//! (wie sie z.B. SABRE/LightSABRE fuer Routing-Entscheidungen nutzen) eine
-//! geschaetzte Fidelity basierend auf dem lokalen Rauschmodell liefert.
+//! Noise-aware cost function that, instead of a pure gate-count heuristic
+//! (as used e.g. by SABRE/LightSABRE for routing decisions), returns an
+//! estimated fidelity based on the local noise model.
 //!
-//! Physikalischer Hintergrund: Mehrere aktuelle Arbeiten zu langreichweitig
-//! korreliertem (mmfBm-artigem) Rauschen beobachten gestreckt-exponentiellen
-//! Kohaerenzzerfall mit dynamisch veraenderlichen Exponenten, statt des
-//! einfachen exponentiellen Zerfalls, den man bei Markov'schem Rauschen erwarten
-//! wuerde. Diese Kostenfunktion bildet das nach:
+//! Physical background: several recent works on long-range correlated
+//! (mmfBm-like) noise observe stretched-exponential coherence decay with
+//! dynamically changing exponents, instead of the simple exponential decay one
+//! would expect for Markovian noise. This cost function models that:
 //!
 //! ```text
 //! Fidelity(t) ~= exp( -(t / tau_phi)^p(H) )
 //! ```
 //!
-//! mit einem vom lokalen Hurst-Exponenten H abhaengigen Streckungsexponenten p(H).
+//! with a stretching exponent p(H) that depends on the local Hurst exponent H.
 //!
-//! WICHTIG (ehrlicher Hinweis): Die konkrete Form p(H) = 2H ist eine
-//! VEREINFACHENDE Modellannahme fuer dieses Proof-of-Concept, keine aus den
-//! zitierten Arbeiten direkt uebernommene Formel. Tau_phi und die tatsaechliche
-//! H-Abhaengigkeit muessten aus echten Kalibrierungsdaten (Ramsey-/Echo-Kurven)
-//! der Zielhardware gefittet werden, bevor man dem Ergebnis in einem echten
-//! Compiler-Pass vertraut.
+//! IMPORTANT (honest note): the concrete form p(H) = 2H is a SIMPLIFYING model
+//! assumption for this proof of concept, not a formula taken directly from the
+//! cited works. Tau_phi and the actual H dependence would have to be fitted to
+//! real calibration data (Ramsey/echo curves) of the target hardware before
+//! trusting the result in a real compiler pass.
 
-/// Geschaetzte Fidelity nach Idle-/Wartezeit `t`, gegeben eine (aus Kalibrierung
-/// gefittete) Dephasierungszeit `tau_phi` und den lokalen Hurst-Exponenten `h`.
+/// Estimated fidelity after an idle/wait time `t`, given a dephasing time
+/// `tau_phi` (fitted from calibration) and the local Hurst exponent `h`.
 pub fn predicted_fidelity(idle_time: f64, tau_phi: f64, h: f64) -> f64 {
     if idle_time <= 0.0 || tau_phi <= 0.0 {
         return 1.0;
@@ -31,9 +29,8 @@ pub fn predicted_fidelity(idle_time: f64, tau_phi: f64, h: f64) -> f64 {
     (-(idle_time / tau_phi).powf(stretch_exponent)).exp()
 }
 
-/// Ein einzelner Schedule-Slot: welches Qubit ist fuer wie lange "idle"
-/// (wartet auf ein anderes Gate im Circuit), waehrend eine Routing-/Scheduling-
-/// Entscheidung getroffen wird.
+/// A single schedule slot: which qubit is "idle" for how long (waiting for
+/// another gate in the circuit) while a routing/scheduling decision is made.
 #[derive(Debug, Clone)]
 pub struct IdleSlot {
     pub qubit: usize,
@@ -42,11 +39,10 @@ pub struct IdleSlot {
     pub local_hurst: f64,
 }
 
-/// Aggregierte, rauschbewusste Kosten eines Schedule-Kandidaten: Summe der
-/// erwarteten Infidelity ueber alle Idle-Slots. Ein Router/Scheduler kann
-/// mehrere Kandidaten (z.B. verschiedene SWAP-Reihenfolgen) damit vergleichen
-/// und den Kandidaten mit der geringsten Gesamtkosten waehlen -- als Ergaenzung
-/// zur reinen Gate-/SWAP-Anzahl.
+/// Aggregated noise-aware cost of a schedule candidate: sum of the expected
+/// infidelity over all idle slots. A router/scheduler can compare several
+/// candidates (e.g. different SWAP orders) with it and choose the candidate
+/// with the lowest total cost -- as a complement to the pure gate/SWAP count.
 pub fn schedule_cost(slots: &[IdleSlot]) -> f64 {
     slots
         .iter()

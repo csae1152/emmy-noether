@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Erzeugt einen synthetischen Datensatz im Format von fetch_ibm_history.py,
-mit BEKANNTER Wahrheit -- als End-to-End-Test der Analyse-Pipeline.
+"""Generates a synthetic data set in the format of fetch_ibm_history.py,
+with KNOWN ground truth -- as an end-to-end test of the analysis pipeline.
 
-Eingebaute Wahrheit:
-- t1:            persistent, konstantes H = 0.75, plus zwei Niveau-Spruenge
-- t2:            persistent, konstantes H = 0.70, plus Luecken in den Daten
-- readout_error: weisses Rauschen (H = 0.5) -> Kontrollgruppe, darf NICHT signifikant sein
-- sx_error:      zeitvariables H (0.55 in der ersten, 0.9 in der zweiten Haelfte)
+Built-in ground truth:
+- t1:            persistent, constant H = 0.75, plus two level shifts
+- t2:            persistent, constant H = 0.70, plus gaps in the data
+- readout_error: white noise (H = 0.5) -> control group, must NOT be significant
+- sx_error:      time-varying H (0.55 in the first, 0.9 in the second half)
 
     python make_demo_data.py --out data/demo.csv
 """
@@ -45,8 +45,8 @@ def main() -> None:
         for q in range(args.qubits):
             s = 100 * q
             t1 = norm(en.generate_colored_noise(n, 0.75, s + 1)) * 0.25
-            t1[150:] += 0.4   # z.B. Wartung
-            t1[290:] -= 0.6   # z.B. Thermal Cycle
+            t1[150:] += 0.4   # e.g. maintenance
+            t1[290:] -= 0.6   # e.g. thermal cycle
             t1 = 150e-6 * np.exp(t1)
             t2 = 120e-6 * np.exp(norm(en.generate_colored_noise(n, 0.70, s + 2)) * 0.3)
             ro = 0.015 * np.exp(rng.normal(0, 0.2, n))
@@ -54,14 +54,14 @@ def main() -> None:
             sx_lo = norm(en.generate_colored_noise(half, 0.55, s + 3))
             sx_hi = norm(en.generate_colored_noise(n - half, 0.90, s + 4))
             sx = 2.5e-4 * np.exp(0.3 * np.concatenate([sx_lo, sx_hi]))
-            gaps = set(range(200, 203)) | set(range(330, 332))  # kleine Luecken, werden interpoliert
+            gaps = set(range(200, 203)) | set(range(330, 332))  # small gaps, will be interpolated
             for d in range(n):
                 stamp = (t0 + timedelta(days=d, minutes=int(rng.integers(0, 120)))).isoformat()
                 for param, arr in (("t1", t1), ("t2", t2), ("readout_error", ro), ("sx_error", sx)):
                     if param == "t2" and d in gaps:
                         continue
                     w.writerow(["demo_backend", stamp, q, param, repr(float(arr[d]))])
-    print(f"geschrieben: {args.out}")
+    print(f"written: {args.out}")
 
 
 if __name__ == "__main__":

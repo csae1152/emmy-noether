@@ -1,26 +1,26 @@
 #!/usr/bin/env python3
-"""Stufe 1, Schritt 1: Historische Kalibrierungsdaten von IBM Quantum holen.
+"""Stage 1, step 1: Fetch historical calibration data from IBM Quantum.
 
-Fragt fuer jeden Tag im gewuenschten Zeitraum `backend.properties(datetime=...)`
-ab und schreibt T1, T2, Readout-Error und SX-Gate-Error pro Qubit in eine
-CSV-Datei im Long-Format:
+Queries `backend.properties(datetime=...)` for every day in the requested
+window and writes T1, T2, readout error and SX gate error per qubit to a
+CSV file in long format:
 
     backend,calibrated_at,qubit,param,value
 
-Das Skript ist wiederaufnehmbar: Bereits vorhandene Kalibrierungs-Zeitstempel
-werden uebersprungen, man kann es also abbrechen und spaeter erneut starten.
+The script is resumable: calibration time stamps that are already present
+are skipped, so it can be interrupted and restarted later.
 
-Voraussetzung (einmalig):
+Prerequisite (once):
     from qiskit_ibm_runtime import QiskitRuntimeService
     QiskitRuntimeService.save_account(token="...", instance="...", set_as_default=True)
 
-Beispiel:
+Example:
     python fetch_ibm_history.py --backend ibm_fez --start 2025-12-01 --end 2026-12-01 \
         --out data/ibm_fez.csv
 
-ACHTUNG: Ungetestet gegen die echte IBM-API (nur gegen die lokale Signatur
-`IBMBackend.properties(refresh, datetime)` aus qiskit-ibm-runtime 0.52 geprueft).
-Zuerst mit einem kurzen Zeitraum (z.B. 3 Tage) testen.
+WARNING: Not yet tested against the real IBM API (only checked against the
+local signature `IBMBackend.properties(refresh, datetime)` of
+qiskit-ibm-runtime 0.52). Test with a short window (e.g. 3 days) first.
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ PARAMS = ("t1", "t2", "readout_error", "sx_error")
 
 
 def extract(props, qubit: int) -> dict[str, float | None]:
-    """Liest die vier Kennzahlen eines Qubits; fehlende Werte -> None."""
+    """Reads the four quantities of one qubit; missing values -> None."""
 
     def safe(fn):
         try:
@@ -62,11 +62,11 @@ def load_seen(path: str) -> set[str]:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--backend", required=True, help="z.B. ibm_fez, ibm_torino, ibm_kingston")
+    ap.add_argument("--backend", required=True, help="e.g. ibm_fez, ibm_torino, ibm_kingston")
     ap.add_argument("--start", required=True, help="YYYY-MM-DD")
-    ap.add_argument("--end", required=True, help="YYYY-MM-DD (exklusiv)")
+    ap.add_argument("--end", required=True, help="YYYY-MM-DD (exclusive)")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--sleep", type=float, default=0.5, help="Pause zwischen API-Aufrufen (s)")
+    ap.add_argument("--sleep", type=float, default=0.5, help="pause between API calls (s)")
     args = ap.parse_args()
 
     from qiskit_ibm_runtime import QiskitRuntimeService
@@ -91,17 +91,17 @@ def main() -> int:
             query_at = day + timedelta(hours=23, minutes=59)
             try:
                 props = backend.properties(datetime=query_at)
-            except Exception as e:  # Netzwerk, Rate-Limit, ...
-                print(f"{day.date()}: Fehler {e!r}, neuer Versuch in 10 s", file=sys.stderr)
+            except Exception as e:  # network, rate limit, ...
+                print(f"{day.date()}: error {e!r}, retrying in 10 s", file=sys.stderr)
                 time.sleep(10)
                 continue
             if props is None:
-                print(f"{day.date()}: keine Properties", file=sys.stderr)
+                print(f"{day.date()}: no properties", file=sys.stderr)
             else:
                 stamp = props.last_update_date.isoformat()
                 if stamp in seen:
-                    # Gleicher Snapshot wie schon gespeichert (keine neue Kalibrierung)
-                    print(f"{day.date()}: Snapshot {stamp} bereits vorhanden", file=sys.stderr)
+                    # same snapshot as already stored (no new calibration)
+                    print(f"{day.date()}: Snapshot {stamp} already present", file=sys.stderr)
                 else:
                     for q in range(n_qubits):
                         for param, value in extract(props, q).items():
@@ -109,7 +109,7 @@ def main() -> int:
                                 w.writerow([args.backend, stamp, q, param, repr(value)])
                     f.flush()
                     seen.add(stamp)
-                    print(f"{day.date()}: Snapshot {stamp} gespeichert", file=sys.stderr)
+                    print(f"{day.date()}: Snapshot {stamp} stored", file=sys.stderr)
             day += timedelta(days=1)
             time.sleep(args.sleep)
     return 0

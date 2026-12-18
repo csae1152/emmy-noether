@@ -1,24 +1,24 @@
 #!/usr/bin/env python3
-"""Stufe 1, Schritt 2: Prueft die Grundannahme von Emmy Noether auf echten
-Kalibrierungsdaten.
+"""Stage 1, step 2: Tests Emmy Noether's core assumption on real
+calibration data.
 
-Zwei Hypothesen, jeweils gegen eine explizite Nullhypothese getestet:
+Two hypotheses, each tested against an explicit null hypothesis:
 
-  (A) Langzeitgedaechtnis: Die Kalibrierungsreihen haben DFA-alpha > 0.5.
-      H0: keine zeitliche Korrelation -> Shuffle-Surrogate.
+  (A) Long memory: the calibration series have DFA-alpha > 0.5.
+      H0: no temporal correlation -> shuffle surrogates.
 
-  (B) Zeitvariables H (der mmfBm-Kern): Das lokale H(t) schwankt staerker,
-      als der Schaetzer bei konstantem H allein schon schwanken wuerde.
-      H0: konstantes H -> synthetische Reihen gleicher Laenge.
+  (B) Time-varying H (the mmfBm core): the local H(t) fluctuates more than
+      the estimator alone would fluctuate at constant H.
+      H0: constant H -> synthetic series of the same length.
 
-Mehrfachtests ueber alle Qubits werden mit Benjamini-Hochberg (q = 0.05)
-korrigiert. Jede Reihe wird zweimal analysiert: roh und nach Entfernen von
-Niveau-Spruengen (Rekalibrierung/Wartung koennen sonst kuenstliche
-"Persistenz" erzeugen).
+Multiple tests across all qubits are corrected with Benjamini-Hochberg
+(q = 0.05). Each series is analysed twice: raw and after removing level
+shifts (recalibration/maintenance can otherwise create artificial
+"persistence").
 
     python analyze_hurst.py data/ibm_fez.csv --out results/ibm_fez
 
-Ausgabe: per_series.csv, summary.md, mehrere PNG-Plots.
+Output: per_series.csv, summary.md, several PNG plots.
 """
 
 from __future__ import annotations
@@ -72,7 +72,7 @@ def analyze(df: pd.DataFrame, args) -> tuple[pd.DataFrame, dict]:
         rows.append(rec)
         keep[(backend, qubit, param)] = (s.index, x, x_ls, breaks)
         if (i + 1) % 50 == 0:
-            print(f"  {i + 1} Reihen analysiert ...", flush=True)
+            print(f"  {i + 1} series analysed ...", flush=True)
     res = pd.DataFrame(rows)
     for col in ("p_memory_raw", "p_memory_ls", "p_timevar"):
         res[col.replace("p_", "sig_")] = False
@@ -82,21 +82,21 @@ def analyze(df: pd.DataFrame, args) -> tuple[pd.DataFrame, dict]:
 
 
 def white_noise_reference(n: int, reps: int = 300) -> tuple[float, float]:
-    """Mittel und 95%-Quantil von DFA-alpha fuer weisses Rauschen der Laenge n."""
+    """Mean and 95% quantile of DFA-alpha for white noise of length n."""
     rng = np.random.default_rng(123)
     a = np.array([alpha(rng.normal(size=n)) for _ in range(reps)])
     return float(np.mean(a)), float(np.quantile(a, 0.95))
 
 
 def write_summary(res: pd.DataFrame, path: str, args) -> None:
-    lines = ["# Stufe 1 – Ergebnis der Hurst-Analyse", ""]
-    lines += [f"Datensatz: `{args.csv}` · Reihen analysiert: {len(res)} · "
-              f"Mindestlaenge {args.min_len} Tage · Signifikanz: Benjamini-Hochberg q = 0.05", ""]
+    lines = ["# Stage 1 – Result of the Hurst analysis", ""]
+    lines += [f"Data set: `{args.csv}` · series analysed: {len(res)} · "
+              f"minimum length {args.min_len} days · significance: Benjamini-Hochberg q = 0.05", ""]
     n_typ = int(res["n"].median()) if len(res) else 0
     wn_mean, wn_q95 = white_noise_reference(n_typ) if n_typ else (np.nan, np.nan)
-    lines += [f"Referenz weisses Rauschen bei n = {n_typ}: alpha ≈ {wn_mean:.2f} (95 %-Quantil {wn_q95:.2f})", ""]
-    lines += ["| Kennzahl | Reihen | alpha roh (Median) | alpha ohne Spruenge (Median) | "
-              "Gedaechtnis signifikant (ohne Spruenge) | H(t) zeitvariabel signifikant |",
+    lines += [f"White-noise reference at n = {n_typ}: alpha ≈ {wn_mean:.2f} (95 % quantile {wn_q95:.2f})", ""]
+    lines += ["| Quantity | Series | alpha raw (median) | alpha without shifts (median) | "
+              "memory significant (without shifts) | H(t) time-varying significant |",
               "|---|---|---|---|---|---|"]
     for param, g in res.groupby("param"):
         tv = g["sig_timevar"].mean() if g["p_timevar"].notna().any() else np.nan
@@ -105,17 +105,17 @@ def write_summary(res: pd.DataFrame, path: str, args) -> None:
             f"{100 * g['sig_memory_ls'].mean():.0f} % | "
             f"{'–' if np.isnan(tv) else f'{100 * tv:.0f} %'} |"
         )
-    lines += ["", "## Lesart", "",
-              "- **alpha ≈ 0.5** → kein Gedaechtnis; ein Markov-/Weissrauschmodell reicht.",
-              "- **0.5 < alpha < 1** → stationaeres Langzeitgedaechtnis (fGn-artig) – stuetzt die Grundannahme.",
-              "- **alpha > 1** → nicht-stationaer, Drift-dominiert (fBm-artig).",
-              "- *roh* vs. *ohne Spruenge*: Faellt alpha nach Entfernen der Niveau-Spruenge deutlich, "
-              "stammt die scheinbare Persistenz vor allem von Rekalibrierung/Wartung, nicht von 1/f-Rauschen.",
-              "- **H(t) zeitvariabel**: Nur wenn dieser Anteil deutlich ueber 5 % liegt, ist ein "
-              "*multi*fraktionales Modell (mmfBm) gegenueber einfachem fBm gerechtfertigt.", "",
-              "## Vorbehalt", "",
-              "Tageswerte sind selbst Schaetzungen mit Messrauschen. Dieses addiert weisses Rauschen "
-              "und drueckt alpha Richtung 0.5 – die Analyse ist also eher konservativ.", ""]
+    lines += ["", "## How to read this", "",
+              "- **alpha ≈ 0.5** → no memory; a Markov/white-noise model is sufficient.",
+              "- **0.5 < alpha < 1** → stationary long memory (fGn-like) – supports the core assumption.",
+              "- **alpha > 1** → non-stationary, drift-dominated (fBm-like).",
+              "- *raw* vs. *without shifts*: if alpha drops clearly after removing level shifts, "
+              "the apparent persistence comes mainly from recalibration/maintenance, not from 1/f noise.",
+              "- **H(t) time-varying**: only if this fraction is clearly above 5 % is a "
+              "*multi*fractional model (mmfBm) justified over plain fBm.", "",
+              "## Caveat", "",
+              "Daily values are themselves estimates with measurement noise. This adds white noise "
+              "and pushes alpha towards 0.5 – the analysis is therefore rather conservative.", ""]
     with open(path, "w") as f:
         f.write("\n".join(lines))
 
@@ -129,7 +129,7 @@ def plots(res: pd.DataFrame, keep: dict, outdir: str, args) -> None:
     n_typ = int(res["n"].median())
     wn_mean, wn_q95 = white_noise_reference(n_typ)
 
-    # 1) Verteilung von alpha je Kennzahl
+    # 1) Distribution of alpha per quantity
     fig, axes = plt.subplots(1, len(params), figsize=(4 * len(params), 3.6), sharey=True, squeeze=False)
     for ax, param in zip(axes[0], params):
         g = res[res["param"] == param]
@@ -146,7 +146,7 @@ def plots(res: pd.DataFrame, keep: dict, outdir: str, args) -> None:
     fig.savefig(os.path.join(outdir, "alpha_distribution.png"), dpi=130)
     plt.close(fig)
 
-    # 2) Beispiel-Fluktuationskurven F(n) (Log-Log) je Kennzahl
+    # 2) Example fluctuation curves F(n) (log-log) per quantity
     fig, axes = plt.subplots(1, len(params), figsize=(4 * len(params), 3.6), squeeze=False)
     for ax, param in zip(axes[0], params):
         g = res[res["param"] == param].sort_values("alpha_ls")
@@ -165,7 +165,7 @@ def plots(res: pd.DataFrame, keep: dict, outdir: str, args) -> None:
     fig.savefig(os.path.join(outdir, "fluctuation_curves.png"), dpi=130)
     plt.close(fig)
 
-    # 3) Lokales H(t) fuer die Reihen mit der staerksten Zeitvariation
+    # 3) Local H(t) for the series with the strongest time variation
     tv = res.dropna(subset=["p_timevar"]).sort_values("local_h_std", ascending=False).head(4)
     if len(tv):
         fig, axes = plt.subplots(len(tv), 2, figsize=(11, 2.6 * len(tv)), squeeze=False)
@@ -192,22 +192,22 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("csv")
     ap.add_argument("--out", default="results")
-    ap.add_argument("--min-len", type=int, default=120, help="Mindestlaenge der Tagesreihe")
-    ap.add_argument("--max-gap", type=int, default=3, help="max. interpolierte Luecke in Tagen")
-    ap.add_argument("--min-seg", type=int, default=20, help="min. Segmentlaenge fuer Sprungerkennung")
-    ap.add_argument("--window", type=int, default=120, help="Fenster fuer lokales H(t) [Tage]")
+    ap.add_argument("--min-len", type=int, default=120, help="minimum length of the daily series")
+    ap.add_argument("--max-gap", type=int, default=3, help="max. interpolated gap in days")
+    ap.add_argument("--min-seg", type=int, default=20, help="min. segment length for level-shift detection")
+    ap.add_argument("--window", type=int, default=120, help="window for local H(t) [days]")
     ap.add_argument("--step", type=int, default=30)
-    ap.add_argument("--n-surr", type=int, default=200, help="Shuffle-Surrogate je Reihe")
-    ap.add_argument("--n-surr-tv", type=int, default=100, help="Konstant-H-Surrogate je Reihe")
+    ap.add_argument("--n-surr", type=int, default=200, help="shuffle surrogates per series")
+    ap.add_argument("--n-surr-tv", type=int, default=100, help="constant-H surrogates per series")
     ap.add_argument("--seed", type=int, default=1)
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
 
     df = pd.read_csv(args.csv)
-    print(f"{len(df)} Zeilen, {df.groupby(['backend', 'qubit', 'param']).ngroups} Reihen")
+    print(f"{len(df)} rows, {df.groupby(['backend', 'qubit', 'param']).ngroups} series")
     res, keep = analyze(df, args)
     if res.empty:
-        print("Keine Reihe erfuellt die Mindestlaenge – Zeitraum verlaengern oder --min-len senken.")
+        print("No series meets the minimum length – extend the time window or lower --min-len.")
         return
     res.to_csv(os.path.join(args.out, "per_series.csv"), index=False)
     write_summary(res, os.path.join(args.out, "summary.md"), args)

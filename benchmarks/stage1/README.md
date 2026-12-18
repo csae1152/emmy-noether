@@ -1,12 +1,11 @@
-# Benchmark Stufe 1 – Prüfung der Grundannahme
+# Benchmark Stage 1 – Testing the core assumption
 
-**Frage:** Zeigen echte Kalibrierungsdaten von Quantenhardware (1) Langzeitgedächtnis
-(DFA-α > 0.5) und (2) ein *zeitvariables* H(t)? Nur wenn (2) gilt, ist das
-multifraktionale Rauschmodell (mmfBm) von Emmy Noether gegenüber einfachem fBm
-gerechtfertigt.
+**Question:** Do real calibration data from quantum hardware show (1) long memory
+(DFA-α > 0.5) and (2) a *time-varying* H(t)? Only if (2) holds is Emmy Noether's
+multifractional noise model (mmfBm) justified over plain fBm.
 
-Alle Hurst-Schätzungen laufen über die Rust-Implementierung (`emmy-noether-core`)
-via PyO3 – der Benchmark prüft also genau den Code, der im Compiler steckt.
+All Hurst estimates run through the Rust implementation (`emmy-noether-core`)
+via PyO3 – so the benchmark tests exactly the code that sits in the compiler.
 
 ## Setup
 
@@ -16,61 +15,69 @@ pip install -r benchmarks/stage1/requirements.txt
 cd pybindings && maturin develop --release && cd ..
 ```
 
-IBM-Zugang (einmalig, Token von quantum.cloud.ibm.com):
+IBM access (once; API key and instance CRN from quantum.cloud.ibm.com):
 
 ```python
 from qiskit_ibm_runtime import QiskitRuntimeService
 QiskitRuntimeService.save_account(token="...", instance="...", set_as_default=True)
 ```
 
-## Ablauf
+## Workflow
 
 ```bash
 cd benchmarks/stage1
 
-# 0. Schätzer bei kurzen Reihen validieren (Bias/Streuung, ~3 s)
+# 0. Validate the estimator on short series (bias/spread, ~3 s)
 python validate_estimator.py --out results/validation
 
-# 1. Pipeline-Selbsttest mit synthetischen Daten bekannter Wahrheit
+# 1. Pipeline self-test on synthetic data with known ground truth
 python make_demo_data.py --out data/demo.csv
 python analyze_hurst.py data/demo.csv --out results/demo
 
-# 2. Echte Daten holen – ZUERST kurz testen (3 Tage), dann 1 Jahr
+# 1b. Extended validation: size and power of the tests (~10 min on two cores)
+python validate_extended.py --out results/extended
+python plot_extended.py results/extended
+
+# 2. Fetch real data – test with a short window FIRST (3 days), then 1 year
 python fetch_ibm_history.py --backend ibm_fez --start 2026-12-01 --end 2026-12-04 --out data/test.csv
 python fetch_ibm_history.py --backend ibm_fez --start 2025-12-01 --end 2026-12-01 --out data/ibm_fez.csv
 
-# 3. Analyse
-python analyze_hurst.py data/ibm_fez.csv --out results/ibm_fez
+# 3. Analysis
+python analyze_hurst.py data/ibm_fez.csv --n-surr 1000 --n-surr-tv 500 --out results/ibm_fez
 ```
 
-## Methodik
+## Method
 
-| Schritt | Was | Warum |
+| Step | What | Why |
 |---|---|---|
-| Tagesreihe | letzte Kalibrierung pro Tag, Lücken ≤ 3 d interpoliert, sonst längstes Stück | DFA braucht äquidistante Daten |
-| log-Transformation | T1, T2, Fehlerraten | Schwankungen sind multiplikativ |
-| Niveau-Sprünge | binäre Segmentierung, Schwelle 8·σ²·log n (σ = MAD) | Wartung/Thermal Cycles erzeugen sonst Schein-Persistenz |
-| Test A: Gedächtnis | DFA-α vs. 200 Shuffle-Surrogate | H0: keine Korrelation |
-| Test B: H(t) variabel | Streuung lokaler H (Fenster 120 d) vs. 100 synthetische Reihen mit konstantem H | rechnet die reine Schätzer-Streuung heraus |
-| Mehrfachtests | Benjamini-Hochberg, q = 0.05, je Kennzahl | ~150 Qubits pro Gerät |
+| Daily series | last calibration per day, gaps ≤ 3 d interpolated, otherwise longest piece | DFA needs equidistant data |
+| log transform | T1, T2, error rates | fluctuations are multiplicative |
+| Level shifts | binary segmentation, threshold 8·σ²·log n (σ = MAD) | maintenance/thermal cycles otherwise create spurious persistence |
+| Test A: memory | DFA-α vs. 200 shuffle surrogates | H0: no correlation |
+| Test B: time-varying H(t) | spread of local H (120 d window) vs. 100 synthetic series with constant H | removes the pure estimator spread |
+| Multiple testing | Benjamini-Hochberg, q = 0.05, per quantity | ~150 qubits per device |
 
-## Validierung (synthetische Daten)
+## Validation (synthetic data)
 
-DFA-Schätzer bei n = 365: Bias < 0.03, σ ≈ 0.05 – ausreichend für Tageswerte über ein Jahr.
+DFA estimator at n = 365: bias < 0.03, σ ≈ 0.05 – sufficient for daily values over one year.
 
-Selbsttest mit `make_demo_data.py` (24 Qubits, 400 Tage) – die eingebaute Wahrheit wird gefunden:
+Self-test with `make_demo_data.py` (24 qubits, 400 days) – the built-in ground truth is recovered:
 
-| Kennzahl | Wahrheit | α ohne Sprünge | Gedächtnis signif. | H(t) variabel signif. |
+| Quantity | Ground truth | α without shifts | Memory signif. | Time-varying H(t) signif. |
 |---|---|---|---|---|
-| readout_error | weiß (Kontrolle) | 0.53 | 0 % | 0 % |
-| t1 | H = 0.75 + 2 Sprünge | 0.73 | 100 % | 0 % |
-| t2 | H = 0.70 + Lücken | 0.68 | 92 % | 0 % |
+| readout_error | white (control) | 0.53 | 0 % | 0 % |
+| t1 | H = 0.75 + 2 shifts | 0.73 | 100 % | 0 % |
+| t2 | H = 0.70 + gaps | 0.68 | 92 % | 0 % |
 | sx_error | H: 0.55 → 0.90 | 0.74 | 100 % | 71 % |
 
-## Grenzen
+Size and power of both tests, the effect of level shifts, measurement noise,
+penalty factor and window length are in `validate_extended.py` and Section 6
+of the preprint (`paper/`).
 
-- Tageswerte sind selbst Schätzungen mit Messrauschen → drückt α Richtung 0.5 (konservativ).
-- Tagesauflösung sieht nur Korrelationen auf Skalen von Tagen bis Monaten; die für
-  Dynamical Decoupling relevanten Skalen (µs–s) brauchen hochaufgelöste Messungen.
-  Stufe 1 prüft also die *Existenz* von Langzeitgedächtnis, nicht direkt die DD-Skala.
-- `fetch_ibm_history.py` ist noch nicht gegen die echte IBM-API getestet.
+## Limitations
+
+- Daily values are themselves estimates with measurement noise → pushes α towards 0.5 (conservative).
+- Daily resolution only sees correlations on scales from days to months; the scales
+  relevant for dynamical decoupling (µs–s) need high-resolution measurements.
+  Stage 1 therefore tests the *existence* of long memory, not the DD scale directly.
+- `fetch_ibm_history.py` has not yet been tested against the real IBM API.

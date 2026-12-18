@@ -1,30 +1,29 @@
-//! Synthese einer Dynamical-Decoupling (DD) Pulssequenz, deren Timing sich am
-//! geschaetzten (lokalen) Hurst-Exponenten H orientiert.
+//! Synthesis of a dynamical-decoupling (DD) pulse sequence whose timing is
+//! guided by the estimated (local) Hurst exponent H.
 //!
-//! Physikalische Motivation (siehe README/Quellen): Fuer 1/f-artiges Rauschen
-//! koennen Entkopplungspulse, die LANGSAMER als die schnellste Bad-Zeitskala
-//! sind, die Dekohaerenzrate drastisch reduzieren -- Entkopplung muss bei
-//! long-memory-Rauschen also nicht zwingend so schnell wie moeglich sein
-//! (Shiokawa & Lidar, quant-ph/0211081). Ein groesseres H (staerkeres
-//! Langzeitgedaechtnis / persistenteres Rauschen) spricht daher heuristisch
-//! fuer WEITER auseinanderliegende, aber praeziser platzierte Pulse statt
-//! eines dichten, starren CPMG-Rasters.
+//! Physical motivation (see README/references): for 1/f-like noise, decoupling
+//! pulses that are SLOWER than the fastest bath timescale can reduce the
+//! decoherence rate drastically -- so for long-memory noise, decoupling does
+//! not necessarily have to be as fast as possible (Shiokawa & Lidar,
+//! quant-ph/0211081). A larger H (stronger long memory / more persistent
+//! noise) therefore heuristically favours FURTHER spaced but more precisely
+//! placed pulses instead of a dense, rigid CPMG grid.
 //!
-//! WICHTIG (ehrlicher Hinweis): Die konkrete Abbildung H -> Pulsabstand ist
-//! hier eine EINFACHE, PLAUSIBLE HEURISTIK fuer das Proof-of-Concept -- keine
-//! aus einer vollstaendigen Filterfunktions-/Chi-Funktion-Rechnung (wie in der
-//! DD-Literatur ueblich) hergeleitete optimale Sequenz. Fuer produktiven
-//! Einsatz muesste die Sequenz gegen eine echte Filterfunktionsanalyse und
-//! Kalibrierungsdaten der Zielhardware optimiert/validiert werden.
+//! IMPORTANT (honest note): the concrete mapping H -> pulse spacing in
+//! `synthesize_dd_sequence` is a SIMPLE, PLAUSIBLE HEURISTIC for the proof of
+//! concept -- not an optimal sequence derived from a full filter-function /
+//! chi-function calculation (as is usual in the DD literature). It is kept for
+//! compatibility only; use `plan_dd` / `plan_dd_robust` (v1, filter-function
+//! optimised) instead.
 
-/// Erzeugt Zeitstempel (in denselben Einheiten wie `total_time`, z.B. Mikrosekunden)
-/// fuer eine DD-Pulssequenz im Intervall (0, total_time), basierend auf dem
-/// geschaetzten Hurst-Exponenten `h` und einer hardwarebedingten Mindestpulsluecke.
+/// Generates time stamps (in the same units as `total_time`, e.g. microseconds)
+/// for a DD pulse sequence in the interval (0, total_time), based on the
+/// estimated Hurst exponent `h` and a hardware-imposed minimum pulse gap.
 ///
-/// - `h <= 0.6`: naeherungsweise weisses/kurzreichweitiges Rauschen -> dichteres,
-///   nahezu gleichverteiltes CPMG-artiges Raster (mehr, schnellere Pulse).
-/// - `h > 0.6`: persistentes/langreichweitiges (1/f-artiges) Rauschen -> weniger,
-///   aber weiter auseinanderliegende Pulse, gemaess dem Slow-Pulse-Befund fuer 1/f-Baeder.
+/// - `h <= 0.6`: approximately white / short-range noise -> denser,
+///   nearly uniform CPMG-like grid (more, faster pulses).
+/// - `h > 0.6`: persistent / long-range (1/f-like) noise -> fewer but further
+///   spaced pulses, following the slow-pulse result for 1/f baths.
 pub fn synthesize_dd_sequence(
     h: f64,
     total_time: f64,
@@ -35,19 +34,19 @@ pub fn synthesize_dd_sequence(
     assert!(min_pulse_gap > 0.0);
     assert!(base_pulse_count >= 1);
 
-    // Spacing-Multiplikator waechst mit H oberhalb von 0.5 (persistenteres Rauschen
-    // -> "langsamere" Entkopplung gemaess Shiokawa/Lidar), begrenzt auf ein
-    // plausibles Intervall, um entartete Sequenzen zu vermeiden.
+    // Spacing multiplier grows with H above 0.5 (more persistent noise
+    // -> "slower" decoupling following Shiokawa/Lidar), bounded to a
+    // plausible interval to avoid degenerate sequences.
     let persistence = (h - 0.5).max(0.0);
     let spacing_multiplier = 1.0 + 2.5 * persistence; // H=0.5 -> 1.0x, H=0.9 -> ~2.0x
 
-    // Zielanzahl Pulse: bei starkem Gedaechtnis (hohes H) tendenziell weniger,
-    // dafuer praeziser platzierte Pulse als bei weissem Rauschen.
+    // Target pulse count: with strong memory (high H) tendentially fewer but
+    // more precisely placed pulses than for white noise.
     let reduction = (1.0 - 0.5 * persistence).clamp(0.4, 1.0);
     let target_pulses = ((base_pulse_count as f64) * reduction).round().max(1.0) as usize;
 
-    // gleichmaessiger Grundabstand, mit Multiplikator skaliert, aber durch
-    // Hardware-Mindestabstand und Gesamtzeit begrenzt
+    // uniform base spacing, scaled by the multiplier, but bounded by the
+    // hardware minimum gap and the total time
     let naive_gap = total_time / (target_pulses as f64 + 1.0);
     let gap = (naive_gap * spacing_multiplier).max(min_pulse_gap);
 
@@ -274,14 +273,14 @@ mod tests {
         let persistent = synthesize_dd_sequence(0.9, 100.0, 0.5, 8);
         assert!(
             persistent.len() <= white.len(),
-            "erwartet: persistentes Rauschen (H=0.9) fuehrt zu <= Pulsen als weisses (H=0.5); white={} persistent={}",
+            "expected: persistent noise (H=0.9) leads to <= pulses than white noise (H=0.5); white={} persistent={}",
             white.len(),
             persistent.len()
         );
         if persistent.len() >= 2 {
             let gap_p = persistent[1] - persistent[0];
             let gap_w = white[1] - white[0];
-            assert!(gap_p > gap_w, "erwartet groesseren Pulsabstand bei H=0.9");
+            assert!(gap_p > gap_w, "expected larger pulse spacing at H=0.9");
         }
     }
 

@@ -1,8 +1,8 @@
-"""Gemeinsame Bausteine fuer die Stufe-1-Analyse.
+"""Shared building blocks for the Stage 1 analysis.
 
-Alle Hurst-/DFA-Schaetzungen laufen ueber die Rust-Implementierung in
-`emmy_noether` (PyO3-Bindings von emmy-noether-core), damit der Benchmark
-genau den Code prueft, der spaeter im Compiler steckt.
+All Hurst/DFA estimates run through the Rust implementation in
+`emmy_noether` (PyO3 bindings of emmy-noether-core), so that the benchmark
+tests exactly the code that later sits in the compiler.
 """
 
 from __future__ import annotations
@@ -12,20 +12,20 @@ import pandas as pd
 
 import emmy_noether as en
 
-# Kennzahlen, die positiv sind und multiplikativ schwanken -> log-Transformation
+# quantities that are positive and fluctuate multiplicatively -> log transform
 LOG_PARAMS = {"t1", "t2", "readout_error", "sx_error"}
 
 
 # ---------------------------------------------------------------------------
-# Vorverarbeitung
+# Preprocessing
 # ---------------------------------------------------------------------------
 
 def daily_series(df: pd.DataFrame, max_gap_days: int = 3) -> pd.Series | None:
-    """Macht aus (calibrated_at, value) eine aequidistante Tagesreihe.
+    """Turns (calibrated_at, value) into an equidistant daily series.
 
-    - mehrere Kalibrierungen pro Tag -> letzte gilt
-    - Luecken <= max_gap_days werden linear interpoliert
-    - bei groesseren Luecken wird geteilt, das laengste zusammenhaengende Stueck gewinnt
+    - several calibrations per day -> the last one counts
+    - gaps <= max_gap_days are linearly interpolated
+    - larger gaps split the series; the longest contiguous piece wins
     """
     s = (
         df.assign(day=pd.to_datetime(df["calibrated_at"], utc=True, format="ISO8601").dt.floor("D"))
@@ -37,12 +37,12 @@ def daily_series(df: pd.DataFrame, max_gap_days: int = 3) -> pd.Series | None:
         return None
     s = s.asfreq("D")
     missing = s.isna()
-    # Laenge jeder NaN-Strecke bestimmen
+    # length of each NaN run
     run_id = (missing != missing.shift()).cumsum()
     run_len = missing.groupby(run_id).transform("sum")
     big_gap = missing & (run_len > max_gap_days)
     s = s.interpolate(limit=max_gap_days, limit_area="inside")
-    # an grossen Luecken aufteilen, laengstes Stueck behalten
+    # split at large gaps, keep the longest piece
     segment = big_gap.cumsum()
     pieces = [p.dropna() for _, p in s[~big_gap].groupby(segment[~big_gap])]
     pieces = [p for p in pieces if len(p) > 0]
@@ -57,7 +57,7 @@ def transform(values: np.ndarray, param: str) -> np.ndarray | None:
         if np.any(x <= 0):
             x = x[x > 0]
         x = np.log(x)
-    # robuste Ausreisser-Begrenzung (Median +- 6 MAD)
+    # robust outlier clipping (median +- 6 MAD)
     med = np.median(x)
     mad = np.median(np.abs(x - med)) * 1.4826
     if mad > 0:
@@ -67,17 +67,17 @@ def transform(values: np.ndarray, param: str) -> np.ndarray | None:
 
 def remove_level_shifts(x: np.ndarray, min_seg: int = 20, penalty: float | None = None,
                         penalty_factor: float = 8.0) -> tuple[np.ndarray, list[int]]:
-    """Binaere Segmentierung auf Mittelwert-Spruenge (z.B. Rekalibrierung,
-    Wartung, Thermal Cycle). Gibt die Reihe ohne Segment-Mittelwerte und die
-    gefundenen Sprungstellen zurueck.
+    """Binary segmentation for jumps in the mean (e.g. recalibration,
+    maintenance, thermal cycle). Returns the series with segment means
+    removed and the detected change points.
 
-    Penalty ~ BIC-artig: k * sigma^2 * log(n), sigma = robuste Gesamtstreuung
-    (MAD) der Reihe. Bewusst NICHT aus ersten Differenzen geschaetzt: Bei
-    persistentem Rauschen ist die Differenzen-Streuung viel kleiner als die
-    Gesamtstreuung, die Schwelle waere zu niedrig und langsame 1/f-Wanderungen
-    wuerden faelschlich als Spruenge entfernt (-> echtes Gedaechtnis wird
-    wegsegmentiert). Mit dieser Wahl werden nur Spruenge erkannt, die gross
-    gegenueber der normalen Schwankungsbreite sind.
+    Penalty ~ BIC-like: k * sigma^2 * log(n), sigma = robust overall spread
+    (MAD) of the series. Deliberately NOT estimated from first differences:
+    for persistent noise the spread of the differences is much smaller than
+    the overall spread, the threshold would be too low and slow 1/f wandering
+    would wrongly be removed as jumps (-> genuine memory is segmented away).
+    With this choice, only jumps that are large compared with the normal
+    range of fluctuation are detected.
     """
     n = len(x)
     if penalty is None:
@@ -88,7 +88,7 @@ def remove_level_shifts(x: np.ndarray, min_seg: int = 20, penalty: float | None 
     c2 = np.concatenate([[0.0], np.cumsum(x * x)])
 
     def cost(a, b):
-        # Summe der quadrierten Abweichungen vom Segment-Mittelwert (vektorisiert)
+        # sum of squared deviations from the segment mean (vectorised)
         s = c1[b] - c1[a]
         return (c2[b] - c2[a]) - s * s / (b - a)
 
@@ -114,11 +114,11 @@ def remove_level_shifts(x: np.ndarray, min_seg: int = 20, penalty: float | None 
 
 
 # ---------------------------------------------------------------------------
-# Schaetzung + Nullhypothesen
+# Estimation + null hypotheses
 # ---------------------------------------------------------------------------
 
 def dfa_range(n: int) -> tuple[int, int]:
-    """Fensterbereich fuer DFA: 4 .. n/4 (Bedingung von emmy-noether-core)."""
+    """Window range for DFA: 4 .. n/4 (requirement of emmy-noether-core)."""
     return 4, max(5, n // 4)
 
 
@@ -128,8 +128,8 @@ def alpha(x: np.ndarray) -> float | None:
 
 
 def shuffle_test(x: np.ndarray, n_surr: int, rng: np.random.Generator) -> tuple[float | None, float]:
-    """H0: keine zeitliche Korrelation. Mischt die Reihe n_surr-mal und
-    vergleicht das DFA-Alpha. p = Anteil der Surrogate mit alpha >= beobachtet."""
+    """H0: no temporal correlation. Shuffles the series n_surr times and
+    compares the DFA alpha. p = fraction of surrogates with alpha >= observed."""
     a_obs = alpha(x)
     if a_obs is None:
         return None, float("nan")
@@ -152,13 +152,13 @@ def local_h(x: np.ndarray, window: int, step: int) -> np.ndarray:
 def time_variation_test(
     x: np.ndarray, h_global: float, window: int, step: int, n_surr: int, seed: int
 ) -> tuple[float, float]:
-    """H0: H ist konstant (= h_global). Teststatistik: Streuung der lokalen
-    H-Schaetzungen. Vergleich mit synthetischen Reihen gleicher Laenge und
-    konstantem H -- so wird die reine Schaetzer-Streuung herausgerechnet.
+    """H0: H is constant (= h_global). Test statistic: spread of the local
+    H estimates. Compared with synthetic series of the same length and
+    constant H -- this removes the pure estimator spread.
 
-    Das ist der eigentliche mmfBm-Test: Nur wenn H(t) STAERKER schwankt als
-    der Schaetzer bei konstantem H allein schon schwanken wuerde, ist ein
-    zeitvariables H gerechtfertigt."""
+    This is the actual mmfBm test: only if H(t) fluctuates MORE than the
+    estimator alone would fluctuate at constant H is a time-varying H
+    justified."""
     obs = local_h(x, window, step)
     if len(obs) < 3:
         return float("nan"), float("nan")
@@ -176,7 +176,7 @@ def time_variation_test(
 
 
 def benjamini_hochberg(p: np.ndarray, q: float = 0.05) -> np.ndarray:
-    """Gibt eine boolesche Maske der nach BH signifikanten Tests zurueck."""
+    """Returns a boolean mask of the tests that are significant under BH."""
     p = np.asarray(p, dtype=float)
     ok = ~np.isnan(p)
     out = np.zeros_like(p, dtype=bool)

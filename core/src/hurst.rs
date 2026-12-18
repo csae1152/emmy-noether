@@ -1,44 +1,43 @@
-//! Detrended Fluctuation Analysis (DFA) zur Schaetzung des (lokalen) Hurst-Exponenten
-//! einer Zeitreihe (z.B. Ramsey-/Echo-Zerfallssignal aus Kalibrierungsmessungen).
+//! Detrended fluctuation analysis (DFA) for estimating the (local) Hurst
+//! exponent of a time series (e.g. a series of calibration measurements).
 //!
-//! DFA ist eine etablierte, robuste Methode zur Charakterisierung von
-//! Langzeitkorrelationen in nicht-stationaren Zeitreihen (Peng et al. 1994) und
-//! ist die Standardmethode, um den Hurst-Exponenten H von fraktionaler
-//! Brownscher Bewegung / 1/f^beta-artigem Rauschen aus Messdaten zu schaetzen,
-//! ohne Stationaritaet vorauszusetzen -- genau die Eigenschaft, die man fuer ein
-//! mmfBm-Modell (memory multi-fractional Brownian motion) mit zeitabhaengigem
-//! H(t) braucht.
+//! DFA is an established, robust method for characterising long-range
+//! correlations in non-stationary time series (Peng et al. 1994) and is the
+//! standard method for estimating the Hurst exponent H of fractional Brownian
+//! motion / 1/f^beta-like noise from measured data without assuming
+//! stationarity -- exactly the property needed for an mmfBm model (memory
+//! multi-fractional Brownian motion) with a time-dependent H(t).
 //!
-//! WICHTIG (ehrlicher Hinweis): Dies ist eine vereinfachte Referenzimplementierung
-//! fuer ein Proof-of-Concept. Fuer produktive Nutzung braucht es Validierung
-//! gegen echte Kalibrierungsdaten und ggf. robustere Schaetzer (z.B. Wavelet-basiert,
-//! Whittle-Schaetzer) sowie eine Fehlerabschaetzung des geschaetzten H.
+//! IMPORTANT (honest note): this is a simplified reference implementation for
+//! a proof of concept. Production use needs validation against real
+//! calibration data and possibly more robust estimators (e.g. wavelet-based,
+//! Whittle estimator) as well as an error estimate for the estimated H.
 
-/// Schaetzt einen einzelnen (globalen) Hurst-Exponenten fuer eine Zeitreihe mittels DFA.
+/// Estimates a single (global) Hurst exponent of a time series by DFA.
 ///
-/// `series`: die (bereits vom Mittelwert befreite, aber nicht notwendig stationaere) Zeitreihe.
-/// `min_window`, `max_window`: Fenstergroessen (in Samples) fuer die Fluktuationsanalyse.
+/// `series`: the time series (not necessarily stationary; the mean is removed internally).
+/// `min_window`, `max_window`: window sizes (in samples) for the fluctuation analysis.
 pub fn estimate_hurst_dfa(series: &[f64], min_window: usize, max_window: usize) -> Option<f64> {
     let curve = dfa_fluctuation_curve(series, min_window, max_window)?;
     if curve.len() < 2 {
         return None;
     }
-    // H = Steigung von log F(n) gegen log n (lineare Regression)
+    // H = slope of log F(n) against log n (linear regression)
     let log_n: Vec<f64> = curve.iter().map(|(n, _)| (*n as f64).ln()).collect();
     let log_f: Vec<f64> = curve.iter().map(|(_, f)| f.ln()).collect();
     let (slope, _intercept) = linear_fit_xy(&log_n, &log_f);
     Some(slope)
 }
 
-/// Liefert die DFA-Fluktuationsfunktion F(n) als Paare (Fenstergroesse n, F(n)).
+/// Returns the DFA fluctuation function F(n) as pairs (window size n, F(n)).
 ///
-/// Nuetzlich zur Diagnose: Nur wenn log F(n) gegen log n ueber den gewaehlten
-/// Bereich annaehernd linear ist, ist ein einzelner Hurst-Exponent ueberhaupt
-/// eine sinnvolle Beschreibung. Knicke deuten auf Crossover zwischen
-/// Rauschregimen hin (z.B. kurzzeitig weiss, langzeitig persistent).
+/// Useful for diagnosis: only if log F(n) against log n is approximately
+/// linear over the chosen range is a single Hurst exponent a meaningful
+/// description at all. Kinks indicate crossovers between noise regimes
+/// (e.g. white at short and persistent at long scales).
 ///
-/// Gibt `None` zurueck, wenn die Reihe fuer den gewaehlten Fensterbereich zu
-/// kurz ist (Bedingung: `len >= 4 * max_window`, `min_window >= 4`).
+/// Returns `None` if the series is too short for the chosen window range
+/// (requirement: `len >= 4 * max_window`, `min_window >= 4`).
 pub fn dfa_fluctuation_curve(
     series: &[f64],
     min_window: usize,
@@ -48,7 +47,7 @@ pub fn dfa_fluctuation_curve(
         return None;
     }
 
-    // Schritt 1: integrierte (kumulierte) Reihe der Abweichung vom Mittelwert
+    // Step 1: integrated (cumulative) series of deviations from the mean
     let mean = series.iter().sum::<f64>() / series.len() as f64;
     let mut profile = Vec::with_capacity(series.len());
     let mut acc = 0.0;
@@ -57,8 +56,8 @@ pub fn dfa_fluctuation_curve(
         profile.push(acc);
     }
 
-    // Schritt 2: fuer verschiedene Fenstergroessen n die mittlere quadratische
-    // Fluktuation nach lokaler linearer Entrendung berechnen -> F(n)
+    // Step 2: for several window sizes n, compute the root-mean-square
+    // fluctuation after local linear detrending -> F(n)
     let mut curve = Vec::new();
     let mut n = min_window;
     while n <= max_window {
@@ -88,13 +87,13 @@ pub fn dfa_fluctuation_curve(
     Some(curve)
 }
 
-/// Schaetzt einen zeitabhaengigen (lokalen) Hurst-Exponenten H(t) via gleitendem Fenster.
-/// Gibt Paare (Fenster-Mittelpunkt-Index, geschaetztes H) zurueck.
+/// Estimates a time-dependent (local) Hurst exponent H(t) in a sliding window.
+/// Returns pairs (window centre index, estimated H).
 ///
-/// Dies ist die praktische Naeherung an das in der Literatur beschriebene
-/// "memory multi-fractional Brownian motion" (mmfBm) Modell mit zeitvariablem H(t):
-/// ein sich langsam veraenderndes H wird durch DFA auf ueberlappenden Fenstern
-/// approximiert, statt ein einzelnes globales H fuer die ganze Messreihe anzunehmen.
+/// This is the practical approximation of the "memory multi-fractional
+/// Brownian motion" (mmfBm) model with time-varying H(t) described in the
+/// literature: a slowly changing H is approximated by DFA on overlapping
+/// windows instead of assuming a single global H for the whole series.
 pub fn estimate_local_hurst(
     series: &[f64],
     window_len: usize,
@@ -119,7 +118,7 @@ pub fn estimate_local_hurst(
 }
 
 fn next_window(n: usize) -> usize {
-    // moderates geometrisches Wachstum der Fenstergroessen (log-aequidistant)
+    // moderate geometric growth of the window sizes (log-equidistant)
     ((n as f64) * 1.3).ceil() as usize + 1
 }
 
@@ -152,8 +151,8 @@ mod tests {
     fn white_noise_has_hurst_near_half() {
         let series = generate_colored_noise(4096, 0.5, 42);
         let h = estimate_hurst_dfa(&series, 8, 512).expect("estimation failed");
-        // weisses Rauschen -> H ~ 0.5; DFA-Schaetzer hat Varianz, daher grosszuegige Toleranz
-        assert!((h - 0.5).abs() < 0.25, "H={h} zu weit von 0.5 entfernt");
+        // white noise -> H ~ 0.5; the DFA estimator has variance, hence a generous tolerance
+        assert!((h - 0.5).abs() < 0.25, "H={h} too far from 0.5");
     }
 
     #[test]
@@ -164,7 +163,7 @@ mod tests {
         let h_pers = estimate_hurst_dfa(&persistent, 8, 512).unwrap();
         assert!(
             h_pers > h_white,
-            "erwartet: persistentes Rauschen (H_ziel=0.9) hat groesseres geschaetztes H als weisses (H_ziel=0.5); h_white={h_white} h_pers={h_pers}"
+            "expected: persistent noise (target H=0.9) has a larger estimated H than white noise (target H=0.5); h_white={h_white} h_pers={h_pers}"
         );
     }
 

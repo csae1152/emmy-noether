@@ -1,15 +1,15 @@
-//! PyO3-Bindings fuer emmy-noether-core.
+//! PyO3 bindings for emmy-noether-core.
 //!
-//! Baubar mit `maturin build --release` (im pybindings/-Verzeichnis), erzeugt
-//! ein Python-Modul `emmy_noether`, das z.B. in einem custom Qiskit
-//! TransformationPass importiert werden kann (siehe examples/qiskit_pass.py).
+//! Build with `maturin build --release` (in the pybindings/ directory); this
+//! produces a Python module `emmy_noether` that can be imported e.g. in a
+//! custom Qiskit TransformationPass (see examples/noise_aware_dd_pass.py).
 
 use pyo3::prelude::*;
 
-/// Schaetzt einen (zeitvariablen) lokalen Hurst-Exponenten aus einer
-/// Kalibrierungszeitreihe (z.B. Ramsey-/Echo-Zerfallsmessung).
+/// Estimates a (time-varying) local Hurst exponent from a calibration time
+/// series (e.g. a series of Ramsey/echo measurements).
 ///
-/// Gibt eine Liste von (Fenster-Mittelpunkt-Index, geschaetztes H) zurueck.
+/// Returns a list of (window centre index, estimated H).
 #[pyfunction]
 fn estimate_local_hurst(
     series: Vec<f64>,
@@ -23,7 +23,7 @@ fn estimate_local_hurst(
     ))
 }
 
-/// Schaetzt einen einzelnen globalen Hurst-Exponenten via DFA.
+/// Estimates a single global Hurst exponent by DFA.
 #[pyfunction]
 fn estimate_hurst(series: Vec<f64>, dfa_min: usize, dfa_max: usize) -> PyResult<Option<f64>> {
     Ok(emmy_noether_core::estimate_hurst_dfa(
@@ -31,8 +31,8 @@ fn estimate_hurst(series: Vec<f64>, dfa_min: usize, dfa_max: usize) -> PyResult<
     ))
 }
 
-/// DFA-Fluktuationsfunktion F(n) als Liste von (n, F(n)) -- zur Diagnose,
-/// ob log F(n) vs. log n linear ist (sonst ist ein einzelnes H fragwuerdig).
+/// DFA fluctuation function F(n) as a list of (n, F(n)) -- for checking
+/// whether log F(n) vs. log n is linear (otherwise a single H is questionable).
 #[pyfunction]
 fn dfa_fluctuation_curve(
     series: Vec<f64>,
@@ -44,8 +44,9 @@ fn dfa_fluctuation_curve(
     ))
 }
 
-/// Erzeugt eine an den geschaetzten Hurst-Exponenten angepasste
-/// Dynamical-Decoupling-Pulssequenz (Zeitstempel innerhalb (0, total_time)).
+/// Generates a dynamical-decoupling pulse sequence adapted to the estimated
+/// Hurst exponent (time stamps within (0, total_time)). Legacy heuristic;
+/// prefer plan_dd / plan_dd_robust.
 #[pyfunction]
 fn synthesize_dd_sequence(
     h: f64,
@@ -61,7 +62,7 @@ fn synthesize_dd_sequence(
     ))
 }
 
-/// Direkter Weg von rohen Kalibrierungsdaten zu einer DD-Sequenz.
+/// Direct path from raw calibration data to a DD sequence.
 #[pyfunction]
 fn dd_sequence_from_calibration(
     calibration_series: Vec<f64>,
@@ -81,15 +82,15 @@ fn dd_sequence_from_calibration(
     ))
 }
 
-/// Rauschbewusste Fidelity-Schaetzung fuer eine gegebene Idle-/Wartezeit --
-/// nutzbar als zusaetzliches Kriterium in einer Routing-/Scheduling-Kostenfunktion.
+/// Noise-aware fidelity estimate for a given idle/wait time -- usable as an
+/// additional criterion in a routing/scheduling cost function.
 #[pyfunction]
 fn predicted_fidelity(idle_time: f64, tau_phi: f64, h: f64) -> PyResult<f64> {
     Ok(emmy_noether_core::predicted_fidelity(idle_time, tau_phi, h))
 }
 
-/// Synthetisches 1/f^beta-Rauschen mit Ziel-Hurst-Exponenten -- fuer
-/// Validierung des Schaetzers (Bias/Varianz bei kurzen Reihen).
+/// Synthetic 1/f^beta noise with a target Hurst exponent -- for validating
+/// the estimator (bias/variance on short series).
 #[pyfunction]
 fn generate_colored_noise(n: usize, target_hurst: f64, seed: u64) -> PyResult<Vec<f64>> {
     Ok(emmy_noether_core::generate_colored_noise(
@@ -99,8 +100,8 @@ fn generate_colored_noise(n: usize, target_hurst: f64, seed: u64) -> PyResult<Ve
     ))
 }
 
-/// Filterfunktions-optimierter DD-Plan (v1) fuer ein Idle-Fenster.
-/// Rueckgabe: (art, pulsanzahl, pulszeiten, vorhergesagter_fehler), art in {"none","cpmg","udd"}.
+/// Filter-function-optimised DD plan (v1) for one idle window.
+/// Returns: (kind, n_pulses, pulse_times, predicted_error), kind in {"none","cpmg","udd"}.
 #[pyfunction]
 fn plan_dd(
     total_time: f64,
@@ -118,8 +119,8 @@ fn plan_dd(
     Ok((kind.to_string(), p.n_pulses, p.times, p.predicted_error))
 }
 
-/// Robuster DD-Plan fuer ein unsicheres beta im Intervall [beta_lo, beta_hi]
-/// (minimiert das Worst-Case-Regret). Rueckgabe wie plan_dd.
+/// Robust DD plan for an uncertain beta in the interval [beta_lo, beta_hi]
+/// (minimises the worst-case regret). Returns the same as plan_dd.
 #[pyfunction]
 fn plan_dd_robust(
     total_time: f64,
@@ -145,7 +146,7 @@ fn plan_dd_robust(
     Ok((kind.to_string(), p.n_pulses, p.times, p.predicted_error))
 }
 
-/// Dephasierungsexponent chi (Filterfunktion, 1/f^beta, normiert auf chi(T2*) = 1).
+/// Dephasing exponent chi (filter function, 1/f^beta, normalised to chi(T2*) = 1).
 #[pyfunction]
 fn dd_chi(times: Vec<f64>, total_time: f64, t2_star: f64, beta: f64) -> PyResult<f64> {
     Ok(emmy_noether_core::filter_fn::chi(
@@ -153,7 +154,7 @@ fn dd_chi(times: Vec<f64>, total_time: f64, t2_star: f64, beta: f64) -> PyResult
     ))
 }
 
-/// Python-Modul-Definition.
+/// Python module definition.
 #[pymodule]
 fn emmy_noether(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(estimate_local_hurst, m)?)?;

@@ -1,26 +1,27 @@
 //! emmy-noether-core
 //! =====================
-//! Proof-of-Concept-Bibliothek: fraktale/langzeit-korrelierte Rauschmodellierung
-//! (inspiriert von "memory multi-fractional Brownian motion", mmfBm) fuer
-//! noise-aware Passes in Quantencompilern (Routing/Scheduling, Dynamical
-//! Decoupling).
+//! Proof-of-concept library: fractal / long-range correlated noise modelling
+//! (inspired by "memory multi-fractional Brownian motion", mmfBm) for
+//! noise-aware passes in quantum compilers (routing/scheduling, dynamical
+//! decoupling).
 //!
-//! Ablauf, wie er in einer echten Transpiler-Pipeline genutzt wuerde:
+//! Workflow as it would be used in a real transpiler pipeline:
 //!
-//! 1. Kalibrierungsdaten (z.B. Ramsey-/Echo-Zerfallskurven pro Qubit ueber die
-//!    Zeit) werden erfasst -> Vec<f64>.
-//! 2. `hurst::estimate_local_hurst(...)` schaetzt daraus einen zeitabhaengigen
-//!    (lokalen) Hurst-Exponenten H(t) je Qubit.
-//! 3. `dd_synth::synthesize_dd_sequence(...)` erzeugt daraus eine an das
-//!    aktuelle Rauschregime angepasste Dynamical-Decoupling-Sequenz.
-//! 4. `cost::schedule_cost(...)` liefert eine rauschbewusste Kostenfunktion,
-//!    die ein Router/Scheduler (z.B. als zusaetzliches Kriterium neben
-//!    Gate-Anzahl) beim Vergleich von Schedule-Kandidaten heranziehen kann.
+//! 1. Calibration data (e.g. a time series of T1/T2 or Ramsey/echo
+//!    measurements per qubit) are collected -> Vec<f64>.
+//! 2. `hurst::estimate_local_hurst(...)` estimates a time-dependent (local)
+//!    Hurst exponent H(t) per qubit from them.
+//! 3. `dd_synth::plan_dd(...)` / `dd_synth::plan_dd_robust(...)` choose a
+//!    dynamical-decoupling sequence adapted to the current noise regime
+//!    (`synthesize_dd_sequence` is the legacy heuristic).
+//! 4. `cost::schedule_cost(...)` provides a noise-aware cost function that a
+//!    router/scheduler can use when comparing schedule candidates (e.g. as an
+//!    additional criterion next to the gate count).
 //!
-//! WICHTIG: Dies ist explizit ein Forschungs-/Proof-of-Concept-Stand, kein
-//! validiertes Produkt. Siehe README.md fuer Einordnung, Grenzen und
-//! naechste Schritte (Validierung mit echten Kalibrierungsdaten / Kooperation
-//! mit Rauschcharakterisierungs-Experten).
+//! IMPORTANT: this is explicitly a research / proof-of-concept state, not a
+//! validated product. See README.md for context, limitations and next steps
+//! (validation with real calibration data / cooperation with noise
+//! characterisation experts).
 
 pub mod cost;
 pub mod dd_synth;
@@ -33,11 +34,11 @@ pub use dd_synth::{plan_dd, plan_dd_robust, synthesize_dd_sequence, DdKind, DdPl
 pub use hurst::{dfa_fluctuation_curve, estimate_hurst_dfa, estimate_local_hurst};
 pub use noise_gen::generate_colored_noise;
 
-/// High-Level-Convenience-Funktion: aus einer rohen Kalibrierungszeitreihe direkt
-/// eine DD-Sequenz fuer ein gegebenes Zeitfenster ableiten.
+/// High-level convenience function: derive a DD sequence for a given time
+/// window directly from a raw calibration time series.
 ///
-/// `calibration_series`: z.B. eine Ramsey-Zerfallsmessung ueber die Zeit.
-/// `total_time`, `min_pulse_gap`, `base_pulse_count`: siehe `dd_synth::synthesize_dd_sequence`.
+/// `calibration_series`: e.g. a series of Ramsey decay measurements over time.
+/// `total_time`, `min_pulse_gap`, `base_pulse_count`: see `dd_synth::synthesize_dd_sequence`.
 pub fn dd_sequence_from_calibration(
     calibration_series: &[f64],
     dfa_min: usize,

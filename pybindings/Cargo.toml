@@ -2,7 +2,7 @@
 name = "emmy-noether-pybindings"
 version = "0.1.0"
 edition = "2021"
-description = "Python-Bindings (PyO3) fuer emmy-noether-core, nutzbar als Qiskit/pytket Transpiler-Pass-Helfer"
+description = "Python bindings (PyO3) for emmy-noether-core, usable as helpers for Qiskit/pytket transpiler passes"
 license = "MIT"
 
 [lib]
