@@ -31,6 +31,8 @@ emmy-noether/
 ├── benchmarks/
 │   ├── stage1/              Stage 1 benchmark: do real calibration data
 │   │                         show long memory and a time-varying H(t)?
+│   ├── stage1b_forecast/    Stage 1b: does calibration history predict the
+│   │                         next calibration better than the snapshot?
 │   └── stage2_dd/           Stage 2 benchmark: noise-aware DD vs Qiskit's
 │                             default under 1/f noise (filter functions)
 ├── examples/
