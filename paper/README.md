@@ -19,6 +19,9 @@ cd benchmarks/stage1
 python validate_estimator.py --out ../../paper/figures/validation
 python make_demo_data.py --out data/demo.csv
 python analyze_hurst.py data/demo.csv --out ../../paper/figures/demo
+python validate_extended.py --out ../../paper/figures/extended   # ~10 min, size/power
+python plot_extended.py ../../paper/figures/extended
+cd ../stage2_dd && python run_benchmark.py --out ../../paper/figures/dd   # ~3 min
 ```
 
 For the real results, run `analyze_hurst.py` on the IBM data with
@@ -27,10 +30,16 @@ the Results section.
 
 ## Status
 
+Currently 23 pages (incl. contents, references, appendices).
+
 | Section | Status |
 |---|---|
-| Abstract, Introduction, Background | drafted, result placeholders |
+| Abstract, Introduction, Related work, Background | drafted, result placeholders |
 | Data | drafted, table of backends missing |
-| Methods | complete |
-| Validation on synthetic data | complete, real numbers |
-| Results, Discussion, Conclusion | placeholders / scenarios |
+| Methods (incl. pre-specified decision rules) | complete |
+| Validation (bias, size/power of tests A and B, level shifts, penalty, measurement noise, cross-check) | complete, real numbers |
+| Results | placeholders, table skeleton |
+| Consequences for dynamical decoupling (Stage 2) | complete |
+| Discussion | drafted, interpretation paragraph depends on results |
+| Conclusion | placeholder for results, rest drafted |
+| Appendices A–D | complete |

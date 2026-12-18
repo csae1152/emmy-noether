@@ -19,6 +19,9 @@
 \newcommand{\todo}[1]{\textcolor{red}{[TODO: #1]}}
 \newcommand{\res}[1]{\textcolor{red}{\textbf{#1}}}
 
+\newcommand{\Hhat}{\hat H}
+\newcommand{\ahat}{\hat\alpha}
+
 \title{Long-range temporal correlations and\\
 time-varying Hurst exponents in\\
 superconducting qubit calibration data}
@@ -47,11 +50,21 @@ against shuffle surrogates; and (B) a time-varying $H(t)$, tested against
 synthetic series with constant $H$ that account for estimator variance.
 Before analysis, level shifts caused by maintenance and thermal cycles are
 removed by change-point segmentation, which would otherwise produce spurious
-persistence. We validate the full pipeline on synthetic data with known
-ground truth. On the hardware data we find \res{[RESULT A]} and
-\res{[RESULT B]}. We discuss implications for calibration-aware dynamical
-decoupling and qubit routing.
+persistence. The complete analysis plan was fixed, and its size and power
+were determined by simulation, before any hardware data were retrieved: at
+one year of daily data, test A detects $H=0.6$ in $56\,\%$ and $H=0.7$ in
+$95\,\%$ of series at the nominal $5\,\%$ level, whereas test B detects only
+large changes of the exponent (a step of $0.3$ in $54\,\%$ of series). Without
+level-shift correction, test B produces false positives in up to $32\,\%$ of
+series. On the hardware data we find \res{[RESULT A]} and \res{[RESULT B]}.
+Finally, in a filter-function model we quantify what an estimate of the noise
+exponent is worth for dynamical decoupling: choosing the pulse count per idle
+window reduces the dephasing-plus-pulse error by a median of $19\,\%$ relative
+to Qiskit's default sequence, and an uncertainty-aware planner retains most of
+this gain when $H$ is known only to $\pm0.1$.
 \end{abstract}
+
+\tableofcontents
 
 % ---------------------------------------------------------------------------
 \section{Introduction}
@@ -62,29 +75,49 @@ by the average quality of their qubits but by its instability over time.
 Energy-relaxation times $T_1$ fluctuate by up to an order of magnitude on
 timescales from seconds to days, driven predominantly by near-resonant
 two-level-system (TLS) defects whose frequencies diffuse
-\cite{Muller2015,Klimov2018,Burnett2019,Carroll2022}. The resulting noise is
-broadly of $1/f^\beta$ type \cite{Paladino2014}, which implies correlations
-that decay as a power law rather than exponentially.
+\cite{Muller2015,Klimov2018,Burnett2019,Schlor2019,Carroll2022}. The resulting
+noise is broadly of $1/f^\beta$ type \cite{Paladino2014}, which implies
+correlations that decay as a power law rather than exponentially. On the
+time-scale of days and months, public calibration records of cloud-accessible
+devices show large fluctuations of every reported metric
+\cite{Dasgupta2020,Dasgupta2021}, and channel models with time-varying $T_1$
+and $T_2$ describe such devices better than static ones
+\cite{Etxezarreta2021,Etxezarreta2023}.
 
 Quantum compilers increasingly use calibration data to make noise-aware
-decisions --- choosing physical qubits, routing two-qubit interactions
-around poor couplers \cite{Li2019}, and inserting dynamical-decoupling (DD)
-sequences into idle periods \cite{Viola1999}. In current practice, these
-decisions use the most recent calibration snapshot only. If calibration
-parameters carry long-range memory, the history of a qubit contains
-predictive information that a snapshot discards. If, moreover, the
-\emph{character} of that memory changes over time, a single stationary noise
-model is insufficient and a multifractional description becomes
-appropriate.
+decisions --- choosing physical qubits \cite{Murali2019,Tannu2019}, routing
+two-qubit interactions around poor couplers \cite{Li2019,Zou2024}, and
+inserting dynamical-decoupling (DD) sequences into idle periods
+\cite{Viola1999,Das2021,Ezzell2023}. In current practice, these decisions use
+the most recent calibration snapshot only. If calibration parameters carry
+long-range memory, the history of a qubit contains predictive information
+that a snapshot discards. If, moreover, the \emph{character} of that memory
+changes over time, a single stationary noise model is insufficient and a
+multifractional description becomes appropriate.
 
 Such a description --- memory multi-fractional Brownian motion (mmfBm) with a
 time-dependent Hurst exponent $H(t)$ --- has recently been proposed for charge
 noise in superconducting qubits \cite{UlHaq2025,UlHaq2026}. These works are
 theoretical and simulation-based. To our knowledge, the basic empirical
 premise --- that $H$ measurably varies in time on real hardware, beyond what
-estimation noise alone produces --- has not been tested.
+estimation noise alone produces --- has not been tested. Previous analyses of
+public calibration data have characterised the \emph{magnitude} and
+\emph{distribution} of fluctuations \cite{Dasgupta2020,Dasgupta2021} or
+fitted their marginal statistics \cite{Etxezarreta2021}, but not the
+\emph{temporal correlation structure} that distinguishes a fractional model
+from an independent-fluctuation model.
 
 This paper provides such a test on publicly available calibration histories.
+Two methodological points shape it. First, the data are short --- a few hundred
+points per qubit --- so the question is not only whether an effect is present
+but whether the analysis \emph{could} detect it. We therefore determine size
+and power of every test by simulation and report them alongside the results,
+so that a non-significant outcome can be read quantitatively. Second, the
+analysis plan, including all thresholds, window lengths and the
+multiple-testing procedure, was fixed and validated on synthetic data before
+any hardware data were retrieved; the hardware results are reported without
+changes to it.
+
 Our contributions are:
 \begin{enumerate}
   \item A reproducible pipeline that converts raw calibration histories into
@@ -94,62 +127,216 @@ Our contributions are:
         for long memory, and constant-$H$ synthetic surrogates for
         time-variation of $H$, with false-discovery-rate control across
         qubits.
-  \item A validation of estimator bias and variance at the short series
-        lengths that daily calibration data provide, and an end-to-end test on
-        synthetic data with known ground truth.
-  \item Results for \todo{backend(s)} \res{[summary]}.
+  \item A simulation study of estimator bias and variance, test size and
+        power, and the influence of level shifts, measurement noise,
+        segmentation penalty and window length at the series lengths that
+        daily calibration data provide (Section~\ref{sec:validation}).
+  \item Results for \todo{backend(s)} \res{[summary]} (Section~\ref{sec:results}).
+  \item A filter-function study that quantifies what an estimate of the noise
+        exponent is worth for the choice of DD sequences, and how to use an
+        uncertain estimate safely (Section~\ref{sec:dd}).
 \end{enumerate}
-All code, including the Rust implementation of the estimator, is open
-source (Section~\ref{sec:code}).
+All code, including the Rust implementation of the estimator and of the DD
+planner, is open source (Section~\ref{sec:code}).
+
+The remainder is organised as follows. Section~\ref{sec:related} reviews
+related work and Section~\ref{sec:background} the necessary background on
+fractional processes and DFA. Sections~\ref{sec:data} and~\ref{sec:methods}
+describe the data and the analysis plan; Section~\ref{sec:validation}
+validates it. Section~\ref{sec:results} presents the hardware results and
+Section~\ref{sec:dd} their consequences for dynamical decoupling.
+Section~\ref{sec:discussion} discusses interpretation and limitations.
+Appendices give implementation details and a derivation of the
+filter-function scaling law used in Section~\ref{sec:dd}.
+
+% ---------------------------------------------------------------------------
+\section{Related work}
+\label{sec:related}
+% ---------------------------------------------------------------------------
+
+\paragraph{Temporal fluctuations of qubit parameters.}
+Fluctuations of $T_1$ in superconducting qubits have been measured in
+dedicated experiments over hours to days. Müller et al.\ \cite{Muller2015}
+attributed them to TLS defects whose frequencies are modulated by
+interactions with thermal fluctuators. Klimov et al.\ \cite{Klimov2018}
+tracked TLS frequencies with qubit spectroscopy and found $T_1$ changes of
+more than a factor of two on timescales of minutes to hours. Burnett et
+al.\ \cite{Burnett2019} measured $T_1$ and $T_2$ repeatedly over days and
+reported Lorentzian and $1/f$-like spectral components, with fluctuations that
+were local to each qubit. Schlör et al.\ \cite{Schlor2019} correlated
+fluctuations of qubit frequency and $T_1$ with single dominant fluctuators.
+Carroll et al.\ \cite{Carroll2022} analysed $T_1$ dynamics on IBM devices at
+high time resolution, and Agarwal et al.\ \cite{Agarwal2025} proposed
+segmentation methods to separate discrete jumps from continuous drift. These
+studies resolve short timescales and few qubits; our analysis addresses long
+timescales and many qubits, at the price of coarse, vendor-processed data.
+
+\paragraph{Statistical analyses of public calibration data.}
+Dasgupta and Humble characterised the spatial and temporal stability of IBM
+devices from published calibration data, using moment-based distances and the
+Hellinger distance between empirical distributions of gate fidelities, duty
+cycles and addressability \cite{Dasgupta2020,Dasgupta2021}, and found large
+fluctuations over 22 months of observation. Etxezarreta Martinez et al.\
+built time-varying quantum channel models from the fluctuations of $T_1$ and
+$T_2$ \cite{Etxezarreta2021} and later argued, from correlation analysis, that
+these fluctuations are approximately independent across qubits
+\cite{Etxezarreta2023}. Both lines of work treat the observations either as
+samples of a distribution or as a stochastic process whose time correlation is
+not the object of study. The present work is complementary: it asks whether
+the order of the observations carries information, and of which kind.
+
+\paragraph{Noise-aware compilation.}
+Murali et al.\ \cite{Murali2019} and Tannu and Qureshi \cite{Tannu2019}
+showed that using daily calibration data for qubit mapping and routing
+substantially increases success rates on IBM hardware. Routing heuristics
+such as SABRE \cite{Li2019} and its Rust-based successor LightSABRE in Qiskit
+\cite{Zou2024,JavadiAbhari2024} can incorporate error rates into their cost
+functions. All of these methods use the latest calibration only. If
+calibration values are persistent, a forecast that uses the history would be
+a better input; if they are independent from day to day, the latest snapshot
+is the best one can do.
+
+\paragraph{Dynamical decoupling in compilers.}
+Qiskit inserts DD sequences into idle windows by a transpiler pass with a
+fixed default sequence \cite{JavadiAbhari2024}. Das et al.\ \cite{Das2021}
+showed that applying DD to all qubits can be harmful and proposed to select
+the subset of qubits that benefit, based on characterisation circuits.
+Ezzell et al.\ \cite{Ezzell2023} surveyed sixty sequences on IBM devices and
+found that simple sequences with an optimised pulse interval nearly match
+advanced ones. The theoretical basis for choosing sequences given a noise
+spectrum is the filter-function formalism
+\cite{Cywinski2008,Uhrig2007,Biercuk2011}; DD sequences also serve as noise
+spectroscopy \cite{Bylander2011}. For $1/f$ noise, pulses need not be as fast
+as possible \cite{Shiokawa2004}, which makes the spectral exponent a
+natural parameter for sequence selection. Section~\ref{sec:dd} uses this
+formalism to quantify how much an estimate of the exponent is worth.
+
+\paragraph{Multifractional processes and their estimation.}
+Multifractional Brownian motion was introduced by Peltier and Lévy Véhel
+\cite{Peltier1995} as a Gaussian process whose local regularity $H(t)$ varies
+in time. Estimating $H(t)$ is harder than estimating a constant $H$, because
+any local estimator fluctuates; distinguishing genuine variation of $H$ from
+estimator noise requires a null model, which is the core of our test B. DFA
+\cite{Peng1994,Kantelhardt2001} and its multifractal generalisation
+\cite{Kantelhardt2002} are standard tools for estimating scaling exponents of
+non-stationary series; their behaviour in the presence of trends and level
+shifts is well studied \cite{Hu2001}.
 
 % ---------------------------------------------------------------------------
 \section{Background}
+\label{sec:background}
 % ---------------------------------------------------------------------------
 
 \paragraph{Fractional noise and the Hurst exponent.}
 Fractional Brownian motion $B_H(t)$ \cite{Mandelbrot1968} is the Gaussian
 process with stationary increments and covariance
 $\mathbb{E}[B_H(t)B_H(s)] = \tfrac12(|t|^{2H}+|s|^{2H}-|t-s|^{2H})$.
-Its increments, fractional Gaussian noise (fGn), have autocorrelation
-$\rho(k) \sim H(2H-1)\,k^{2H-2}$ for large lags $k$ and power spectrum
-$S(f)\propto f^{-\beta}$ with $\beta = 2H-1$. For $H=1/2$ the increments are
-uncorrelated; $H>1/2$ indicates persistence (long memory), $H<1/2$
-anti-persistence.
+Its increments, fractional Gaussian noise (fGn), have autocovariance
+\begin{equation}
+  \gamma(k) = \tfrac12\bigl(|k+1|^{2H} - 2|k|^{2H} + |k-1|^{2H}\bigr),
+  \qquad \gamma(k) \sim H(2H-1)\,k^{2H-2} \quad (k\to\infty),
+  \label{eq:fgn-acf}
+\end{equation}
+and power spectrum $S(f)\propto f^{-\beta}$ at low frequencies with
+$\beta = 2H-1$. For $H=1/2$ the increments are uncorrelated; $H>1/2$
+indicates persistence (long memory), $H<1/2$ anti-persistence. The lag-one
+autocorrelation is $\rho(1) = 2^{2H-1}-1$, i.e.\ $0.15$ for $H=0.6$ and $0.32$
+for $H=0.7$: long memory at moderate $H$ is weak at short lags and becomes
+visible mainly through the slow, power-law decay of $\gamma(k)$. This is why
+tests based on a few autocorrelation coefficients have little power, and why
+scaling methods such as DFA are preferred.
 
 \paragraph{Multifractional extensions.}
 Multifractional Brownian motion replaces the constant $H$ by a function
-$H(t)$, allowing the local regularity and correlation strength to drift.
-The mmfBm model of \cite{UlHaq2025,UlHaq2026} additionally introduces a
-memory kernel. For the purpose of this paper, the operational distinction is
-simple: under a constant-$H$ model, local estimates $\hat H(t)$ fluctuate only
-due to finite-sample estimation error; under a multifractional model they
-fluctuate more.
+$H(t)$, allowing the local regularity and correlation strength to drift
+\cite{Peltier1995}. The mmfBm model of \cite{UlHaq2025,UlHaq2026} additionally
+introduces a memory kernel. For the purpose of this paper, the operational
+distinction is simple: under a constant-$H$ model, local estimates $\Hhat(t)$
+fluctuate only due to finite-sample estimation error; under a multifractional
+model they fluctuate more. Note that this distinction concerns the
+\emph{correlation structure}, not the mean or the variance of the series. A
+series whose mean jumps or whose variance changes while $H$ stays constant is
+not multifractional, but it can mimic one if the analysis does not account
+for it; Section~\ref{sec:val-shifts} shows that this is a real danger.
 
 \paragraph{Detrended fluctuation analysis.}
 DFA \cite{Peng1994,Kantelhardt2001} estimates scaling exponents robustly
 against slow trends. Given a series $x_1,\dots,x_N$, form the profile
-$Y(i)=\sum_{j\le i}(x_j-\bar x)$, divide it into windows of length $n$,
-subtract a least-squares linear fit in each window, and compute the
-root-mean-square residual $F(n)$. For fGn-like input $F(n)\propto n^{\alpha}$ with
-$\alpha=H$; for fBm-like (non-stationary) input $\alpha = H+1$. We therefore
-read $\alpha\approx 1/2$ as no memory, $1/2<\alpha<1$ as stationary long
-memory, and $\alpha>1$ as drift-dominated non-stationarity.
+$Y(i)=\sum_{j\le i}(x_j-\bar x)$, divide it into $\lfloor N/n\rfloor$
+non-overlapping windows of length $n$, subtract a least-squares linear fit in
+each window, and compute the root-mean-square residual
+\begin{equation}
+  F(n) = \Bigl(\frac{1}{\lfloor N/n\rfloor}\sum_{w}\frac1n\sum_{i\in w}
+  \bigl[Y(i)-\hat Y_w(i)\bigr]^2\Bigr)^{1/2}.
+\end{equation}
+For fGn-like input $F(n)\propto n^{\alpha}$ with $\alpha=H$; for fBm-like
+(non-stationary) input $\alpha = H+1$. The exponent $\ahat$ is the slope of
+$\log F(n)$ against $\log n$ over a range of window sizes. We read
+$\alpha\approx 1/2$ as no memory, $1/2<\alpha<1$ as stationary long memory,
+and $\alpha>1$ as drift-dominated non-stationarity. In the following we use
+$\alpha$ for the DFA exponent of an observed series and $H$ for the parameter
+of a model; for stationary fGn-like series the two coincide.
+
+\paragraph{Why short series are difficult.}
+DFA needs at least a few windows at the largest scale; with $N=365$ and the
+usual choice $n_{\max}=N/4$, the largest window used covers 70 days and
+the fit spans less than a factor of 20 in scale (Appendix~\ref{app:dfa}). The variance of $\ahat$
+therefore decreases slowly with $N$, and a small positive bias appears at
+$H=1/2$ because the linear detrending removes part of the variance at large
+$n$. Both effects are quantified in Section~\ref{sec:validation} and are the
+reason why every test in this paper is calibrated against surrogates that
+pass through exactly the same estimator.
 
 % ---------------------------------------------------------------------------
 \section{Data}
+\label{sec:data}
 % ---------------------------------------------------------------------------
 
 IBM Quantum recalibrates its processors approximately daily and exposes the
 historical backend properties through the \texttt{qiskit-ibm-runtime}
-interface, via the method
-\texttt{IBMBackend.properties} with a \texttt{datetime} argument. For each day in
-the observation window we retrieve the most recent snapshot and record, per
-qubit, $T_1$, $T_2$, the readout error and the error of the single-qubit
-$\sqrt{X}$ gate. Duplicate snapshots (days without recalibration) are
-discarded.
+interface, via the method \texttt{IBMBackend.properties} with a
+\texttt{datetime} argument. For each day in the observation window we
+retrieve the most recent snapshot and record, per qubit, $T_1$, $T_2$, the
+readout error and the error of the single-qubit $\sqrt{X}$ gate, together
+with the time stamp of the calibration that produced each value. Duplicate
+snapshots (days without recalibration) are discarded, so that a value enters
+the series only once.
 
-\todo{Table: backends, processor family, number of qubits, observation
-window, number of distinct snapshots, fraction of missing days.}
+\paragraph{What the numbers are.}
+The reported $T_1$ is obtained from an inversion-recovery fit, and $T_2$ from
+a Hahn-echo experiment; the gate error is a randomised-benchmarking estimate
+and the readout error an assignment error. Each value is therefore itself an
+estimate from a few hundred to a few thousand shots, taken at a single
+moment of the day. This has two consequences. First, the daily series sample
+a fluctuating quantity at roughly one point per day; fluctuations faster than
+a day are aliased into white noise. Second, each value carries a measurement
+error that is independent from day to day; its effect on $\ahat$ is analysed
+in Section~\ref{sec:val-noise}.
+
+\paragraph{Backends and observation window.}
+\todo{Table~\ref{tab:backends}: backends, processor family, number of qubits,
+observation window, number of distinct snapshots, fraction of missing days.}
+
+\begin{table}[ht]
+\centering
+\caption{Backends and data volume. \todo{fill in after retrieval.}}
+\label{tab:backends}
+\begin{tabular}{l l c c c c}
+\toprule
+Backend & Processor & Qubits & Window & Snapshots & Missing days \\
+\midrule
+\res{--} & \res{--} & \res{--} & \res{--} & \res{--} & \res{--} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Retrieval protocol.}
+To keep the retrieval auditable, the script first runs a three-day test that
+checks authentication and the format of the returned properties, then
+retrieves the full window. The raw records are stored as a flat table with
+one row per (backend, calibration time, qubit, quantity, value) and archived
+unchanged (Section~\ref{sec:code}); every subsequent step starts from this
+table.
 
 % ---------------------------------------------------------------------------
 \section{Methods}
@@ -157,6 +344,7 @@ window, number of distinct snapshots, fraction of missing days.}
 % ---------------------------------------------------------------------------
 
 \subsection{Preprocessing}
+\label{sec:preproc}
 \begin{enumerate}
   \item \emph{Equidistant series.} Multiple calibrations per day are reduced
         to the last one. Gaps of up to 3 days are linearly interpolated;
@@ -175,41 +363,122 @@ window, number of distinct snapshots, fraction of missing days.}
         segment means. Estimating $\hat\sigma$ from first differences, as is
         common, gives a far smaller value for persistent series and leads to
         over-segmentation that removes genuine long memory; the choice of
-        penalty is calibrated on synthetic data in Section~\ref{sec:validation}.
-        We report results both with and without this step.
+        penalty is calibrated on synthetic data in
+        Section~\ref{sec:val-penalty}. We report results both with and
+        without this step.
 \end{enumerate}
 
+Binary segmentation proceeds recursively. For a segment $[a,b)$ with cost
+$C(a,b)=\sum_{i=a}^{b-1}(x_i-\bar x_{a:b})^2$, it finds the split $k$ that
+maximises the gain $C(a,b)-C(a,k)-C(k,b)$ subject to the minimum segment
+length, accepts it if the gain exceeds the penalty, and recurses on both
+halves. Using cumulative sums, each step costs $O(b-a)$. The penalty is
+deliberately conservative: it removes shifts that are large compared with the
+overall variability of the series, and leaves slow wandering --- which is what
+long memory looks like --- in place.
+
 \subsection{Test A: long memory}
-For each series we estimate $\hat\alpha$ by DFA with window sizes from 4 to
-$N/4$ on a logarithmic grid. The null hypothesis of no temporal correlation is
-tested with $M_A$ random permutations of the series \cite{Theiler1992}, which
-preserve the marginal distribution exactly but destroy all temporal order.
-The one-sided $p$-value is $p=(1+\#\{\hat\alpha_{\text{surr}}\ge\hat\alpha\})/(1+M_A)$.
+For each series we estimate $\ahat$ by DFA with window sizes from 4 to
+$N/4$ on a logarithmic grid (Appendix~\ref{app:dfa}). The null hypothesis of
+no temporal correlation is tested with $M_A$ random permutations of the
+series \cite{Theiler1992}, which preserve the marginal distribution exactly
+but destroy all temporal order. The one-sided $p$-value is
+\begin{equation}
+  p_A=\frac{1+\#\{m:\ahat^{(m)}_{\text{surr}}\ge\ahat\}}{1+M_A}.
+\end{equation}
+Because the surrogates pass through the same estimator, the small-sample bias
+of DFA at $H=1/2$ (Section~\ref{sec:background}) does not inflate the false
+positive rate.
 
 \subsection{Test B: time-varying Hurst exponent}
-Local exponents $\hat H(t)$ are estimated by DFA in sliding windows of 120
-days with step 30 days. The test statistic is the standard deviation of the
-local estimates, $s = \operatorname{sd}[\hat H(t)]$. Under the null hypothesis
-of a constant exponent, $s$ reflects estimator variance only. We generate
-$M_B$ synthetic series of the same length with constant $H=\hat\alpha$ (clipped
-to $[0.1,0.95]$), compute $s$ for each, and obtain a one-sided $p$-value as
+Local exponents $\Hhat(t)$ are estimated by DFA in sliding windows of 120
+days with step 30 days, using window sizes from 4 to 30 within each sliding
+window. The test statistic is the standard deviation of the local estimates,
+$s = \operatorname{sd}[\Hhat(t)]$. Under the null hypothesis of a constant
+exponent, $s$ reflects estimator variance only. We generate $M_B$ synthetic
+series of the same length with constant $H=\ahat$ (clipped to
+$[0.1,0.95]$), compute $s$ for each, and obtain a one-sided $p$-value as
 above. This test therefore asks precisely whether a multifractional model is
 warranted over a monofractional one.
+
+Two properties of this construction matter. First, the null is a
+\emph{composite} hypothesis --- constant $H$ at an unknown value --- which we
+reduce to a simple one by plugging in the estimate $\ahat$. Because the
+spread of local estimates depends only weakly on $H$
+(Table~\ref{tab:estimator}), the resulting test is close to exact; we check
+its size directly in Section~\ref{sec:val-B}. Second, the surrogates are
+generated by spectral synthesis, which is only an approximation to exact fGn.
+Section~\ref{sec:val-B} verifies that the test keeps its size when the data
+are exact fGn, i.e.\ when generator and data differ.
 
 \subsection{Multiple testing}
 Each quantity yields one test per qubit. We control the false discovery rate
 at $q=0.05$ with the Benjamini--Hochberg procedure \cite{Benjamini1995},
-separately for each quantity and each test. Note that permutation $p$-values
-are bounded below by $1/(1+M)$; with $m$ tests, a discovery requires
-$1/(1+M)\le q\,k/m$ for some $k$. We use $M_A=\todo{1000}$ and
-$M_B=\todo{500}$ so that this resolution limit does not mask effects.
+separately for each quantity and each test. The procedure is valid under
+positive regression dependence between tests \cite{BenjaminiYekutieli2001},
+which covers the case of device-wide events that affect several qubits in the
+same direction. Note that permutation $p$-values are bounded below by
+$1/(1+M)$; with $m$ tests, a discovery requires $1/(1+M)\le q\,k/m$ for some
+$k$. With $m=150$ qubits and $M_A=1000$, the smallest attainable $p$ is
+$1/1001\approx10^{-3}$, and a discovery is possible once at least three
+series reach it ($q\cdot3/150=10^{-3}$); a single isolated effect would be
+masked. We use $M_A=\todo{1000}$ and $M_B=\todo{500}$; if a device has more
+qubits, $M$ is raised so that $1/(1+M)\le q/m$ for test A.
+
+\subsection{Secondary analyses}
+\label{sec:secondary}
+The following analyses are descriptive and not part of the hypothesis tests.
+\begin{enumerate}
+  \item \emph{Synchronisation of level shifts.} We count, for each detected
+        shift, how many other qubits of the same device have a shift within
+        $\pm3$ days. Device-wide events (e.g.\ thermal cycles) produce
+        clusters; local TLS events do not. Burnett et al.\ \cite{Burnett2019}
+        and Etxezarreta Martinez et al.\ \cite{Etxezarreta2023} found $T_1$
+        fluctuations to be local to each qubit; level shifts may behave
+        differently.
+  \item \emph{Fluctuation functions.} For a random subset of series we
+        inspect $\log F(n)$ against $\log n$ for curvature. A crossover
+        (e.g.\ white at short and persistent at long scales) would make a
+        single exponent a poor description and is reported separately.
+  \item \emph{Cross-quantity consistency.} We compare $\ahat$ of $T_1$ and
+        $T_2$ of the same qubit. Since $T_2$ is bounded by $2T_1$, a common
+        physical origin predicts correlated exponents.
+\end{enumerate}
+
+\subsection{Decision rules}
+\label{sec:decision}
+To prevent interpretation from adapting to the outcome, we state in advance
+how the results will be read.
+\begin{itemize}
+  \item \emph{Long memory} is supported for a quantity if, after level-shift
+        correction, a BH-significant fraction of its series rejects test A
+        and the median $\ahat$ exceeds the upper end of the white-noise band
+        ($0.53\pm0.05$ at $N=365$, Table~\ref{tab:estimator}).
+  \item \emph{Time-varying $H$} is supported for a quantity if, after
+        level-shift correction, test B is BH-significant for a fraction of
+        series that clearly exceeds the false discovery rate, and the effect
+        persists without level-shift correction being the cause (i.e.\ it is
+        not confined to series with detected shifts).
+  \item A \emph{null result} on test B is reported together with its power
+        (Section~\ref{sec:val-B}); it excludes large step changes of $H$, but
+        not small or gradual ones.
+\end{itemize}
 
 % ---------------------------------------------------------------------------
 \section{Validation on synthetic data}
 \label{sec:validation}
 % ---------------------------------------------------------------------------
 
-\paragraph{Estimator bias and variance.}
+All experiments in this section use synthetic series with known properties
+and the same code as the hardware analysis. Unless stated otherwise, synthetic
+series are generated by the spectral-synthesis generator of the library
+(Appendix~\ref{app:gen}), and rejection rates are per series at the nominal
+level $0.05$ without multiple-testing correction, which isolates the
+behaviour of the single test. With $R$ replicates, the Monte Carlo standard
+error of a rejection rate near $5\,\%$ is $\sqrt{0.05\cdot0.95/R}$, i.e.\
+$1.0$ percentage points for $R=500$ and $1.3$ for $R=300$.
+
+\subsection{Estimator bias and variance}
 Daily data yield only a few hundred points per qubit. Table~\ref{tab:estimator}
 and Fig.~\ref{fig:estimator} show the DFA estimator applied to 200 synthetic
 $1/f^\beta$ series per configuration. At $N=365$ the bias is below $0.03$ and
@@ -246,7 +515,7 @@ $H$ & mean & sd & mean & sd & mean & sd \\
 \label{fig:estimator}
 \end{figure}
 
-\paragraph{End-to-end test with known ground truth.}
+\subsection{End-to-end test with known ground truth}
 We generated a synthetic data set in the same format as the hardware data
 (24 qubits, 400 days) with four quantities of known structure: a white-noise
 control ($H=0.5$); a persistent series ($H=0.75$) with two artificial level
@@ -254,10 +523,10 @@ shifts; a persistent series ($H=0.70$) with missing days; and a series whose
 exponent changes from $0.55$ to $0.90$ halfway through. Table~\ref{tab:groundtruth}
 shows that the pipeline recovers each property: the white-noise control is
 never flagged; level shifts are detected and their removal restores the
-true exponent (raw $\hat\alpha=0.90$, corrected $0.73$, true $0.75$); and
+true exponent (raw $\ahat=0.90$, corrected $0.73$, true $0.75$); and
 time-variation of $H$ is detected only in the series that has it.
 During development, a level-shift penalty based on first differences removed
-on average 4.4 shifts where 2 were present and depressed $\hat\alpha$ to
+on average 4.4 shifts where 2 were present and depressed $\ahat$ to
 $0.65$, which motivated the MAD-based penalty.
 
 \begin{table}[ht]
@@ -268,7 +537,7 @@ $0.65$, which motivated the MAD-based penalty.
 \small
 \begin{tabular}{l l c c c c}
 \toprule
- & Ground truth & $\hat\alpha$ raw & $\hat\alpha$ corr. & Memory & $H(t)$ var. \\
+ & Ground truth & $\ahat$ raw & $\ahat$ corr. & Memory & $H(t)$ var. \\
 \midrule
 control & white, $H=0.5$ & 0.53 & 0.53 & 0\,\% & 0\,\% \\
 A & $H=0.75$ + 2 shifts & 0.90 & 0.73 & 100\,\% & 0\,\% \\
@@ -282,53 +551,510 @@ C & $H$: $0.55\to0.90$ & 0.74 & 0.74 & 100\,\% & 71\,\% \\
 \centering
 \includegraphics[width=\linewidth]{figures/demo/local_hurst_examples.png}
 \caption{Synthetic quantity C: log-series (left) and local DFA exponent
-$\hat H(t)$ in 120-day windows (right). The built-in change of $H$ from
+$\Hhat(t)$ in 120-day windows (right). The built-in change of $H$ from
 0.55 to 0.90 is recovered.}
 \label{fig:demo-local}
 \end{figure}
 
+\subsection{Size and power of test A}
+\label{sec:val-A}
+For $H\in\{0.5,0.55,0.6,0.65,0.7,0.8\}$ and $N\in\{180,365,730\}$ we
+generated $R=500$ series each and applied test A with $M_A=500$ shuffle
+surrogates (Fig.~\ref{fig:testA}, Table~\ref{tab:testA}). At $H=0.5$ the
+rejection rate is $5.0\,\%$, $5.0\,\%$ and $4.2\,\%$ for the three lengths,
+i.e.\ the test holds its nominal size. Power rises steeply with $H$: at one
+year of data, $H=0.6$ is detected in $56\,\%$ and $H=0.7$ in $95\,\%$ of
+series; at two years, $H=0.65$ is detected in $94\,\%$. Weak persistence,
+$H=0.55$, is detected in at most a third of the series even at two years.
+
+For the hardware analysis this means: if a quantity has $H\ge0.7$, nearly
+every series should reject at $N\ge365$, and a low rejection fraction would be
+strong evidence against such persistence. Values of $H$ around $0.55$ to $0.6$
+would show up as a moderate rejection fraction together with a median $\ahat$
+just above the white-noise band; the fraction of rejections can then be
+translated into an estimate of $H$ via Table~\ref{tab:testA}.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.6\linewidth]{figures/extended/testA_power.png}
+\caption{Rejection rate of test A (shuffle surrogates, nominal level
+$5\,\%$) as a function of the true $H$ for three series lengths; 500
+replicates per point, $M_A=500$. The value at $H=0.5$ is the size of the
+test.}
+\label{fig:testA}
+\end{figure}
+
+\begin{table}[ht]
+\centering
+\caption{Test A: mean $\ahat$ and rejection rate at the nominal $5\,\%$ level
+(500 replicates, $M_A=500$).}
+\label{tab:testA}
+\small
+\begin{tabular}{c ccc ccc}
+\toprule
+ & \multicolumn{3}{c}{mean $\ahat$} & \multicolumn{3}{c}{rejection rate} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+$H$ & $N=180$ & $365$ & $730$ & $N=180$ & $365$ & $730$ \\
+\midrule
+0.50 & 0.548 & 0.530 & 0.521 & 5.0\,\% & 5.0\,\% & 4.2\,\% \\
+0.55 & 0.582 & 0.576 & 0.564 & 13.0\,\% & 23.2\,\% & 31.2\,\% \\
+0.60 & 0.628 & 0.623 & 0.608 & 30.6\,\% & 55.8\,\% & 71.4\,\% \\
+0.65 & 0.667 & 0.661 & 0.652 & 53.0\,\% & 81.0\,\% & 93.8\,\% \\
+0.70 & 0.714 & 0.711 & 0.703 & 74.8\,\% & 95.4\,\% & 100\,\% \\
+0.80 & 0.799 & 0.802 & 0.796 & 93.8\,\% & 99.8\,\% & 100\,\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Size and power of test B}
+\label{sec:val-B}
+Test B is the more delicate of the two, because its statistic, the spread of
+local estimates, is dominated by estimator noise. We evaluated it on
+$R=300$ series per scenario with $M_B=200$ surrogates, for $N=365$ and
+$N=730$ (Table~\ref{tab:testB}, Fig.~\ref{fig:testB}).
+
+\paragraph{Size.} For constant $H\in\{0.5,0.7,0.9\}$ generated by the same
+spectral-synthesis method as the surrogates, the rejection rate lies between
+$4.0\,\%$ and $7.7\,\%$. The highest value ($H=0.7$, $N=730$) is about two
+Monte Carlo standard errors above $5\,\%$, so the test may be slightly
+liberal in this configuration; the BH procedure absorbs an excess of this
+size. When the data are \emph{exact} fGn generated by circulant embedding
+\cite{DaviesHarte1987} while the surrogates still use spectral synthesis, the
+rejection rate is $3.3$--$5.7\,\%$. The approximation in the surrogate
+generator therefore does not inflate the false positive rate.
+
+\paragraph{Power.} We considered two kinds of alternatives: a step, in which
+$H$ jumps from $0.55$ to $0.55+\Delta$ halfway through the series, and a
+ramp, in which $H$ rises from $0.55$ to $0.55+\Delta$ in six equal stages.
+For steps, power at one year is $10\,\%$, $27\,\%$, $54\,\%$ and $78\,\%$ for
+$\Delta=0.1,0.2,0.3,0.4$, and $12\,\%$, $38\,\%$, $73\,\%$ and $92\,\%$ at two
+years. Ramps are harder to detect, because adjacent windows differ little:
+$\Delta=0.4$ is detected in $30\,\%$ (one year) and $59\,\%$ (two years) of
+series. Test B is therefore a test for \emph{large} variation of the exponent.
+It can establish that a multifractional description is needed, but its
+failure to reject does not establish that $H$ is constant; changes of $0.1$
+to $0.2$ are essentially invisible at these series lengths.
+
+\paragraph{Window length.} The 120-day window is a compromise between time
+resolution and estimator variance. For $N=730$, power against a step of
+$\Delta=0.3$ is $40\,\%$, $69\,\%$, $73\,\%$ and $84\,\%$ for windows of 60, 90,
+120 and 180 days, while the size stays between $4.3\,\%$ and $7.7\,\%$
+(Fig.~\ref{fig:testB}, right). Longer windows gain power against slow changes
+but would miss changes that last less than a window; we keep the
+pre-specified 120 days and report 180 days as a sensitivity analysis.
+
+\begin{table}[ht]
+\centering
+\caption{Test B: rejection rate at the nominal $5\,\%$ level (300 replicates,
+$M_B=200$, window 120 days, step 30 days). ``Spectral'' and ``exact'' refer
+to the generator of the \emph{data}; the surrogates always use spectral
+synthesis. Shift scenarios: constant $H=0.7$ with two level shifts of
+$+1.6$ and $-2.4$ standard deviations.}
+\label{tab:testB}
+\small
+\begin{tabular}{l l c c}
+\toprule
+Scenario & & $N=365$ & $N=730$ \\
+\midrule
+Size, spectral data & $H=0.5$ & 4.3\,\% & 4.3\,\% \\
+                    & $H=0.7$ & 4.0\,\% & 7.7\,\% \\
+                    & $H=0.9$ & 6.3\,\% & 6.0\,\% \\
+Size, exact fGn data & $H=0.5$ & 3.3\,\% & 3.7\,\% \\
+                     & $H=0.7$ & 4.7\,\% & 5.0\,\% \\
+                     & $H=0.9$ & 5.3\,\% & 5.7\,\% \\
+\midrule
+Power, step $0.55\to0.55+\Delta$ & $\Delta=0.1$ & 10.3\,\% & 12.0\,\% \\
+                                 & $\Delta=0.2$ & 27.0\,\% & 37.7\,\% \\
+                                 & $\Delta=0.3$ & 54.3\,\% & 72.7\,\% \\
+                                 & $\Delta=0.4$ & 77.7\,\% & 92.3\,\% \\
+Power, ramp $0.55\to0.55+\Delta$ & $\Delta=0.2$ & 11.0\,\% & 15.0\,\% \\
+                                 & $\Delta=0.4$ & 29.7\,\% & 59.0\,\% \\
+\midrule
+Level shifts, uncorrected & & 4.7\,\% & 31.7\,\% \\
+Level shifts, corrected   & & 6.0\,\% & 7.0\,\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{figures/extended/testB_power.png}
+\caption{Test B. Left: power against a step (solid) or a ramp (dashed) of
+$H$ from $0.55$ to $0.55+\Delta$, for one and two years of daily data.
+Right: dependence on the sliding-window length for $N=730$; power against a
+step of $\Delta=0.3$ and size at constant $H=0.7$. 300 replicates per point,
+$M_B=200$.}
+\label{fig:testB}
+\end{figure}
+
+\subsection{Level shifts as a confounder}
+\label{sec:val-shifts}
+Level shifts affect both tests, but in different ways. For test A, they
+inflate $\ahat$: in the scenario of Table~\ref{tab:testB}, the mean raw
+$\ahat$ is $0.87$ ($N=365$) and $0.92$ ($N=730$) for a true $H=0.7$, and a
+shuffle test would report strong persistence irrespective of the true
+exponent. For test B, the effect depends on where the shifts fall relative to
+the sliding windows. A window that contains a shift has an inflated local
+exponent, while windows without shifts do not; the spread of local estimates
+grows, and test B mistakes the shifts for a time-varying exponent. At two
+years, this produces false positives in $31.7\,\%$ of series. After
+correction, the rejection rate returns to $7.0\,\%$. Level-shift correction is
+therefore not optional for test B; it is the difference between a valid test
+and one that is wrong in a third of the cases. This is also why the decision
+rule in Section~\ref{sec:decision} asks whether a positive test B is confined
+to series with detected shifts.
+
+\subsection{Choice of the segmentation penalty}
+\label{sec:val-penalty}
+We varied the penalty factor $k$ in $k\,\hat\sigma^2\log N$ from $1$ to $32$
+on series of 400 days with $H=0.75$, with and without two true shifts of
+$+1.6$ and $-2.4$ standard deviations (500 replicates each;
+Fig.~\ref{fig:penalty}). Small penalties over-segment: at $k=1$, $3.9$ shifts
+are found on average in series that have none, and $\ahat$ after correction
+drops to $0.64$, i.e.\ genuine long memory is removed. Large penalties
+under-segment: at $k=16$ only $0.5$ of the two true shifts are found and
+$\ahat$ stays at $0.85$. At the chosen $k=8$, series without shifts are
+segmented in only $3\,\%$ of cases, $1.9$ shifts are detected where two exist
+($1.6$ of them within $\pm5$ days of the true position), and the corrected
+$\ahat$ is $0.746$ without and $0.750$ with true shifts, against a true value
+of $0.75$. The choice of $k=8$ lies in a plateau between $k=4$ and $k=8$ in
+which both failure modes are small.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{figures/extended/penalty_sweep.png}
+\caption{Sensitivity of level-shift removal to the penalty factor $k$
+(400-day series, $H=0.75$, 500 replicates). Left: mean number of detected
+shifts. Right: mean DFA exponent after correction; the dashed line marks the
+true value.}
+\label{fig:penalty}
+\end{figure}
+
+\subsection{Measurement noise}
+\label{sec:val-noise}
+Each daily value is an estimate with its own error, which adds approximately
+white noise to the physical fluctuation. We added white noise with variance
+ratio $r$ (noise to signal) to series with $H\in\{0.5,0.7,0.9\}$ and $N=365$
+(Fig.~\ref{fig:noise}). As expected, $\ahat$ is pulled towards $0.5$: for
+$H=0.7$ it falls from $0.71$ at $r=0$ to $0.66$ at $r=0.5$ and $0.63$ at
+$r=1$, and the power of test A falls from $95\,\%$ to $80\,\%$ and $58\,\%$. At
+$H=0.9$, power stays above $90\,\%$ up to $r=2$. The white-noise control is
+unaffected, with rejection rates between $4\,\%$ and $6\,\%$.
+
+Two conclusions follow. First, measurement noise makes test A conservative:
+it can hide long memory, but not create it. Second, the measured $\ahat$ is a
+lower bound on the exponent of the physical process. If the variance of the
+measurement error is known --- for instance from the confidence intervals of
+the calibration fits --- the attenuation can be corrected; we do not attempt
+this, because IBM does not publish these intervals.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{figures/extended/measurement_noise.png}
+\caption{Effect of additive white measurement noise on the DFA exponent
+(left) and on the power of test A (right), $N=365$, 500 replicates per point.
+The horizontal axis is the ratio of measurement-noise variance to signal
+variance.}
+\label{fig:noise}
+\end{figure}
+
+\subsection{Implementation cross-check}
+The estimator used throughout is the Rust implementation in
+\texttt{emmy-noether-core}, called from Python. We re-implemented DFA
+independently in NumPy, with the same window grid, and compared both on 200
+random series of 150 to 800 points: the largest absolute difference in
+$\ahat$ was $8.9\times10^{-16}$, i.e.\ the two agree to machine precision.
+The surrogate generator is compared with exact fGn in
+Appendix~\ref{app:gen}.
+
+\subsection{Summary of the validation}
+The pipeline keeps its nominal size for both tests, including when the data
+are generated differently from the surrogates. Test A detects moderate
+persistence ($H\ge0.65$) reliably at one year of data. Test B detects large
+changes of the exponent and nothing smaller. Level-shift correction is
+essential for test B and important for test A, and the penalty is set where
+it neither removes genuine memory nor leaves shifts in place. Measurement
+noise biases all results towards the null.
+
 % ---------------------------------------------------------------------------
 \section{Results}
+\label{sec:results}
 % ---------------------------------------------------------------------------
 
-\todo{Fig.: distribution of $\hat\alpha$ per quantity, raw vs.\ corrected,
-with white-noise reference band (file \texttt{alpha\_\allowbreak distribution.png}).}
+\todo{This section is filled in from the output of
+\texttt{analyze\_hurst.py} with $M_A=1000$, $M_B=500$. Keep the order:
+overview table, distribution of $\ahat$, test A, test B, secondary analyses.
+Do not change thresholds or windows (Section~\ref{sec:decision}).}
 
-\todo{Table: per quantity --- number of series, median $\hat\alpha$ raw and
-corrected, fraction significant for test A and test B, number of detected
-level shifts.}
+\subsection{Overview}
 
+\begin{table}[ht]
+\centering
+\caption{Results per quantity. $\ahat$: median DFA exponent; fractions are
+BH-significant series at $q=0.05$. \todo{fill in.}}
+\label{tab:results}
+\small
+\begin{tabular}{l c c c c c c}
+\toprule
+Quantity & Series & $\ahat$ raw & $\ahat$ corr. & Test A & Test B & Shifts / series \\
+\midrule
+$T_1$            & \res{--} & \res{--} & \res{--} & \res{--} & \res{--} & \res{--} \\
+$T_2$            & \res{--} & \res{--} & \res{--} & \res{--} & \res{--} & \res{--} \\
+readout error    & \res{--} & \res{--} & \res{--} & \res{--} & \res{--} & \res{--} \\
+$\sqrt{X}$ error & \res{--} & \res{--} & \res{--} & \res{--} & \res{--} & \res{--} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Distribution of the scaling exponent}
+\todo{Fig.: distribution of $\ahat$ per quantity, raw vs.\ corrected,
+with white-noise reference band (file \texttt{alpha\_\allowbreak distribution.png}).
+Compare the median with the white-noise band $0.53\pm0.05$ and translate the
+rejection fraction of test A into an approximate $H$ via Table~\ref{tab:testA},
+taking the attenuation by measurement noise (Section~\ref{sec:val-noise}) into
+account.}
+
+\subsection{Long memory (test A)}
+\todo{Fraction of BH-significant series per quantity, with and without
+level-shift correction. Which quantities are persistent?}
+
+\subsection{Time-varying exponent (test B)}
+\todo{Fraction of BH-significant series per quantity. Check whether
+significant series coincide with series that have detected level shifts.
+State the power (Section~\ref{sec:val-B}) next to any null result.}
+
+\todo{Fig.: local $\Hhat(t)$ for the qubits with the strongest
+time-variation (file \texttt{local\_hurst\_\allowbreak examples.png}).}
+
+\subsection{Secondary analyses}
 \todo{Fig.: example fluctuation functions $F(n)$; check log--log linearity
 and crossovers (file \texttt{fluctuation\_\allowbreak curves.png}).}
 
-\todo{Fig.: local $\hat H(t)$ for the qubits with the strongest
-time-variation (file \texttt{local\_hurst\_\allowbreak examples.png}).}
-
 \todo{Are level shifts synchronised across qubits (device-wide events) or
-local? Compare with Ref.~\cite{Burnett2019}, who found $T_1$ fluctuations to be
-local to each qubit.}
+local? Compare with Refs.~\cite{Burnett2019,Etxezarreta2023}, who found $T_1$
+fluctuations to be local to each qubit.}
+
+\todo{Correlation of $\ahat$ between $T_1$ and $T_2$ of the same qubit.}
+
+% ---------------------------------------------------------------------------
+\section{Consequences for dynamical decoupling}
+\label{sec:dd}
+% ---------------------------------------------------------------------------
+
+The analysis above asks whether calibration data have long memory. A
+compiler needs a different answer: if the noise exponent of a qubit is known,
+or estimated with some uncertainty, how much does that improve the decisions
+it makes? We study this for the choice of DD sequences, where the link
+between noise spectrum and performance is quantitative. The model is
+deliberately simple and makes the assumptions explicit; its purpose is to
+bound the value of the information, not to predict hardware performance.
+
+\subsection{Model}
+Consider one qubit idle for a time $T$ under pure dephasing by classical
+Gaussian frequency noise with spectrum $S(\omega)=A\,\omega^{-\beta}$. With
+$n$ instantaneous $\pi$ pulses at times $0<t_1<\dots<t_n<T$, the coherence
+decays as $W=e^{-\chi}$ with \cite{Cywinski2008}
+\begin{equation}
+  \chi(T) = \frac{1}{\pi}\int_0^\infty \frac{S(\omega)}{\omega^2}\,
+  F(\omega T)\,d\omega,\qquad
+  F(\omega T) = \Bigl|1+(-1)^{n+1}e^{i\omega T}
+  + 2\sum_{j=1}^n(-1)^j e^{i\omega t_j}\Bigr|^2 .
+  \label{eq:chi}
+\end{equation}
+For a power-law spectrum, $\chi$ obeys a scaling law
+(Appendix~\ref{app:scaling}): with the amplitude fixed by the Ramsey
+dephasing time, $\chi_{\text{Ramsey}}(T_2^*)=1$,
+\begin{equation}
+  \chi(T) = \Bigl(\frac{T}{T_2^*}\Bigr)^{1+\beta}
+  \frac{G(\text{seq},\beta)}{G(\text{Ramsey},\beta)},
+  \qquad G(\text{seq},\beta)=\int_0^\infty u^{-\beta-2}F_{\text{seq}}(u)\,du,
+  \label{eq:scaling}
+\end{equation}
+where $F_{\text{seq}}$ depends only on the relative pulse positions
+$t_j/T$. The shape integrals $G$ are computed once per sequence and $\beta$,
+after which $\chi$ costs a single power. We model the total error of an idle
+window as dephasing error plus pulse error,
+\begin{equation}
+  \varepsilon_{\text{tot}} = \tfrac12\bigl(1-e^{-\chi}\bigr) + n\,\varepsilon_\pi ,
+  \label{eq:err}
+\end{equation}
+with $\varepsilon_\pi$ the error per $\pi$ pulse. More pulses suppress more
+low-frequency noise but each adds $\varepsilon_\pi$; the optimum depends on
+$T/T_2^*$, $\varepsilon_\pi$ and $\beta$. For fGn-like frequency noise,
+$\beta=2H-1$.
+
+Two independent implementations of this model --- a direct numerical
+integration of Eq.~\eqref{eq:chi} on a logarithmic frequency grid with
+analytic tails (Python), and the scaling law \eqref{eq:scaling} with cached
+shape integrals (Rust) --- agree to $0.01\,\%$.
+
+\subsection{Planners}
+\paragraph{Point-estimate planner.} Given $T$, $T_2^*$, $\varepsilon_\pi$ and
+an estimate of $\beta$, the planner evaluates Eq.~\eqref{eq:err} for
+Carr--Purcell--Meiboom--Gill (CPMG) and Uhrig (UDD) \cite{Uhrig2007}
+sequences with even pulse counts $n\in\{0,2,4,\dots,128\}$ that respect the
+minimum pulse spacing of the hardware, and returns the minimum. Even counts
+ensure that the sequence does not flip the logical state. All inputs except
+$\beta$ are part of the standard calibration data.
+
+\paragraph{Robust planner.} A point estimate of $\beta$ can be badly wrong:
+if $H$ is underestimated as $0.5$ ($\beta=0$), the point-estimate planner may
+conclude that DD does not pay and insert no pulses at all, which is far worse
+than a default sequence if the true noise is $1/f$-like. The robust planner
+takes an interval $[\beta_{\text{lo}},\beta_{\text{hi}}]$ instead, evaluates
+every candidate on a grid of seven values in that interval, and chooses the
+candidate that minimises the worst-case regret,
+\begin{equation}
+  \text{seq}^\star = \arg\min_{\text{seq}}\ \max_{\beta\in[\beta_{\text{lo}},\beta_{\text{hi}}]}
+  \frac{\varepsilon_{\text{tot}}(\text{seq},\beta)}{\min_{\text{seq}'}\varepsilon_{\text{tot}}(\text{seq}',\beta)} .
+\end{equation}
+With an estimate $\Hhat$ from Section~\ref{sec:methods}, a natural interval is
+$\Hhat\pm0.1$, i.e.\ about two standard deviations of the estimator at one
+year of data (Table~\ref{tab:estimator}). Without any noise characterisation,
+the interval $\beta\in[0,0.9]$ covers the plausible range.
+
+\subsection{Benchmark}
+We compared the planners with Qiskit's default sequence for
+\texttt{PadDynamicalDecoupling}, two $X$ pulses at $T/4$ and $3T/4$, in 30
+scenarios: $H\in\{0.5,\dots,0.9\}$, idle windows $T\in\{0.05,0.2,0.5\}\,T_2^*$
+and pulse errors $\varepsilon_\pi\in\{10^{-4},10^{-3}\}$, with a minimum pulse
+spacing of $0.002\,T_2^*$. Table~\ref{tab:dd} and Fig.~\ref{fig:dd} summarise
+the results.
+
+\begin{table}[ht]
+\centering
+\caption{DD planners versus Qiskit's default [X, X] sequence in 30 scenarios.
+Gain $=1-\varepsilon_{\text{tot}}/\varepsilon_{\text{tot}}^{\text{Qiskit}}$;
+median over the 24 scenarios with $H>0.5$.}
+\label{tab:dd}
+\small
+\begin{tabular}{l c c c c}
+\toprule
+Planner & Median gain & Best case & Worse than Qiskit & Worst ratio \\
+\midrule
+Legacy heuristic (v0)                    & --      & --      & 15 / 30 & 2.47 \\
+Point estimate, true $H$                 & 19\,\% & 71\,\% & 0 / 30  & 1.00 \\
+Point estimate, $H$ off by $\pm0.1$      & --      & --      & 16 / 30 & 1.46 \\
+Robust, $H\pm0.1$                        & 17\,\% & 68\,\% & 6 / 30  & 1.03 \\
+Robust, no $H$ ($\beta\in[0,0.9]$)       & 6\,\%  & 68\,\% & 3 / 30  & 1.02 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{figures/dd/dd_benchmark.png}
+\caption{Total error (dephasing plus pulse error) of an idle window as a
+function of the Hurst exponent, for three window lengths (columns) and two
+pulse errors (rows). Strategies: no DD, Qiskit's default [X, X], the legacy
+heuristic, the robust planner without and with ($\pm0.1$) knowledge of $H$,
+and the point-estimate planner with the true $H$.}
+\label{fig:dd}
+\end{figure}
+
+\subsection{Findings}
+\paragraph{Most of the gain comes from the pulse count.} With the true $H$,
+the point-estimate planner never does worse than Qiskit's default and is
+within $0.2\,\%$ of the best CPMG or UDD sequence in every scenario. The gain
+grows with the length of the idle window (median $0.4\,\%$, $11\,\%$ and
+$34\,\%$ for $T=0.05$, $0.2$ and $0.5\,T_2^*$) and shrinks with the pulse error
+(median $34\,\%$ for $\varepsilon_\pi=10^{-4}$ and $7\,\%$ for $10^{-3}$). The
+optimal pulse count decreases with $H$: for $T=0.5\,T_2^*$ and
+$\varepsilon_\pi=10^{-4}$ it falls from 96 pulses at $H=0.6$ to 16 at
+$H=0.9$, because persistent noise is concentrated at low frequencies, where a
+few pulses already suppress it, in line with Ref.~\cite{Shiokawa2004}. CPMG
+was optimal or tied in every scenario; UDD's advantage requires a sharp
+high-frequency cut-off \cite{Cywinski2008}, which a pure power law does not
+have.
+
+\paragraph{Knowing $H$ adds a little on average, and much in some cases.}
+Relative to a planner that assumes $\beta=0.5$ ($H=0.75$) throughout, knowing
+the true $H$ reduces the error by a median of $1.8\,\%$ in the scenarios with
+$H>0.5$, but by up to $40\,\%$ for strongly persistent noise ($H=0.9$).
+
+\paragraph{Point estimates are dangerous; intervals are safe.} With $H$
+misestimated by $0.1$ in the unfavourable direction, the point-estimate
+planner is worse than Qiskit's default in 16 of 30 scenarios and up to
+$46\,\%$ worse in the worst case. The robust planner with the same
+uncertainty keeps a median gain of $17\,\%$ and is never more than $3\,\%$
+worse than the default. This is the practical lesson for a compiler: an
+estimate of $H$ should be passed on together with its uncertainty, and
+decisions should be robust over that uncertainty.
+
+\paragraph{The legacy heuristic is not competitive.} An earlier heuristic of
+the library, which mapped $H$ directly to pulse spacing without a
+filter-function model, was worse than the default in half of the scenarios.
+We report it because it illustrates that an intuitively plausible use of
+$H$ can do harm, and that a quantitative model is required.
+
+\subsection{Limitations of the model}
+The model assumes ideal instantaneous pulses, pure dephasing (no $T_1$
+during the idle window), a single power law without cut-offs, and classical
+Gaussian noise. The pulse error enters additively, without coherent
+accumulation. Furthermore, the relevant spectral exponent is that of
+frequency noise on microsecond-to-millisecond timescales, whereas Sections
+\ref{sec:methods}--\ref{sec:results} measure the exponent of day-to-day
+fluctuations of calibration parameters. The two are related only if the same
+physical process --- e.g.\ an ensemble of TLS with broadly distributed switching
+rates --- spans both ranges, which is plausible but unproven
+(Section~\ref{sec:discussion}). Finally, IBM reports Hahn-echo $T_2$, not the
+Ramsey $T_2^*$ used for normalisation here; a hardware implementation needs
+either a Ramsey calibration or a conversion that itself depends on $\beta$.
+A hardware test of the planner, implemented as a Qiskit transpiler pass, is
+the next step.
 
 % ---------------------------------------------------------------------------
 \section{Discussion}
+\label{sec:discussion}
 % ---------------------------------------------------------------------------
 
 \paragraph{Interpretation.} \todo{Depends on results. Three scenarios:
 (i) $\alpha\approx0.5$ --- daily calibration values are effectively
 independent at day-to-month scales; snapshot-based compilation loses nothing
-at this scale. (ii) $\alpha>0.5$ but $H$ constant --- a monofractional (fBm)
-model suffices; history improves prediction of the next calibration.
+at this scale. Given the power of test A, this would exclude $H\ge0.65$ for
+the quantity in question, after allowing for measurement noise.
+(ii) $\alpha>0.5$ but $H$ constant --- a monofractional (fBm) model suffices;
+history improves prediction of the next calibration. Given the power of test
+B, this excludes large changes of $H$ but not small ones.
 (iii) $H$ time-varying --- multifractional models are warranted and noise
 models should be re-estimated adaptively.}
+
+\paragraph{What a null result would mean.}
+Because the power of the tests has been determined in advance, a null result
+is informative within known limits. A low rejection rate of test A together
+with a median $\ahat$ inside the white-noise band would exclude moderate and
+strong persistence; only weak persistence ($H\lesssim0.6$), which at these
+series lengths is hard to distinguish from white noise, would remain
+possible. A low rejection rate of test B would exclude changes of the
+exponent of $0.3$ or more within the observation window, but would not
+contradict the smaller variations that mmfBm models may contain. In that case
+a test of the mmfBm premise requires either longer series or data at higher
+time resolution.
 
 \paragraph{Implications for compilation.}
 If calibration parameters carry long memory, a compiler can use the
 calibration history, not only the latest snapshot, to estimate the expected
 quality of qubits and couplers at execution time, and to weight how much
-trust to place in a single calibration. If the exponent varies in time, DD
-sequences optimised for a fixed noise spectrum become mismatched; an
-adaptive scheme that re-estimates $H(t)$ and selects sequences accordingly is
-a natural extension, which we are developing in a companion open-source
-library.
+trust to place in a single calibration. For fGn with known $H$, the optimal
+linear predictor of the next value is a weighted average of the past whose
+weights decay as a power law; even a simple exponentially weighted average
+would capture part of this. If the exponent varies in time, DD sequences
+optimised for a fixed noise spectrum become mismatched; Section~\ref{sec:dd}
+shows that an uncertainty-aware planner tolerates moderate mismatch, so an
+adaptive scheme needs to re-estimate $H(t)$ only when its interval drifts by
+more than the planner's tolerance.
+
+\paragraph{Relation to the physics of TLS.}
+A superposition of random telegraph processes with log-uniformly distributed
+switching rates produces a $1/f$ spectrum over the range of rates present
+\cite{Paladino2014}. A finite number of strongly coupled fluctuators, as
+observed in Refs.~\cite{Klimov2018,Schlor2019}, produces instead a
+Lorentzian-dominated spectrum and discrete jumps; at daily resolution, a
+single slow fluctuator looks like a level shift. Our level-shift correction
+therefore separates, to some extent, the contribution of individual strong
+fluctuators (removed as shifts) from that of a broad ensemble (retained as
+persistence). Time-variation of $H$ would arise naturally if the ensemble
+changes, e.g.\ after a thermal cycle that redistributes TLS frequencies.
 
 \paragraph{Limitations.}
 \begin{itemize}
@@ -339,14 +1065,29 @@ library.
         \cite{Klimov2018,Carroll2022,Agarwal2025} are needed to connect the
         two.
   \item \emph{Measurement noise.} Each daily value is itself an estimate.
-        Additive white estimation noise biases $\alpha$ towards $0.5$; our
-        results are therefore conservative with respect to test A.
+        Additive white estimation noise biases $\alpha$ towards $0.5$
+        (Section~\ref{sec:val-noise}); our results are therefore conservative
+        with respect to test A.
   \item \emph{Opaque recalibration.} The vendor's calibration procedure may
         itself introduce structure (e.g.\ smoothing or partial updates),
         which cannot be fully separated from physical fluctuations.
+  \item \emph{Gaussianity.} The surrogates of test B are Gaussian. Heavy-tailed
+        or strongly skewed fluctuations, which the log transform and clipping
+        reduce but may not remove, could change the null distribution of the
+        local-estimate spread.
   \item \emph{Platform.} We analyse superconducting devices only. Trapped-ion
         calibration histories are, to our knowledge, not publicly available.
 \end{itemize}
+
+\paragraph{Outlook.}
+Three extensions follow directly. First, repeated measurements at higher
+time resolution on a single device would connect the day-scale exponent to
+the noise spectrum relevant for DD. Second, the hardware test of the robust
+DD planner on IBM devices, comparing it with the default sequence on the same
+qubits and idle windows, would test the conclusions of Section~\ref{sec:dd}
+outside the model. Third, the same analysis applies to any platform that
+publishes calibration histories; trapped-ion devices, where idle times are
+long and dephasing dominates, would be a natural next target.
 
 % ---------------------------------------------------------------------------
 \section{Conclusion}
@@ -355,21 +1096,167 @@ library.
 \todo{Two to three sentences: what was found, what it means for noise-aware
 compilation, next step (high-resolution data, trapped ions).}
 
+Independent of the hardware results, this work provides a validated pipeline
+with known size and power for testing long memory and time-varying scaling
+exponents in short calibration series, shows that level-shift correction is
+essential for any test of a time-varying exponent, and quantifies, in a
+filter-function model, that knowledge of the noise exponent is useful for DD
+only when it is used together with its uncertainty.
+
 % ---------------------------------------------------------------------------
 \section*{Code and data availability}
 \label{sec:code}
 % ---------------------------------------------------------------------------
 
-The estimator is implemented in Rust (\texttt{emmy-noether-core}) and
-exposed to Python via PyO3. The data retrieval, analysis and figure scripts
-are in \texttt{benchmarks/stage1} of
+The estimator and the DD planner are implemented in Rust
+(\texttt{emmy-noether-core}) and exposed to Python via PyO3. The data
+retrieval, analysis, validation and figure scripts are in
+\texttt{benchmarks/stage1} and \texttt{benchmarks/stage2\_dd} of
 \url{https://github.com/csae1152/emmy-noether} \todo{tag/commit}. The
 retrieved calibration histories are archived at \todo{Zenodo DOI}.
+Appendix~\ref{app:repro} lists the commands that reproduce every figure and
+table.
 
 \section*{Acknowledgements}
 \todo{e.g.\ IBM Quantum access; anyone who gave feedback.}
 
 \bibliographystyle{unsrtnat}
 \bibliography{refs}
+
+% ---------------------------------------------------------------------------
+\appendix
+% ---------------------------------------------------------------------------
+
+\section{DFA implementation details}
+\label{app:dfa}
+
+The implementation follows the standard first-order DFA
+\cite{Peng1994,Kantelhardt2001} with the following choices.
+\begin{itemize}
+  \item \emph{Profile.} The profile is the cumulative sum of the deviations
+        from the mean of the whole series.
+  \item \emph{Window grid.} Window sizes start at $n_{\min}=4$ and grow by
+        $n\mapsto\lceil1.3\,n\rceil+1$ up to $n_{\max}=N/4$. For $N=365$
+        this gives the nine sizes $4, 7, 11, 16, 22, 30, 40, 53, 70$, roughly
+        equidistant on a logarithmic scale (the next step, 92, exceeds
+        $n_{\max}=91$).
+  \item \emph{Segmentation.} Windows do not overlap and start at the
+        beginning of the series; a remainder shorter than $n$ is discarded.
+        Sizes with fewer than two windows are skipped.
+  \item \emph{Detrending.} A least-squares line is fitted to the profile in
+        each window (DFA-1).
+  \item \emph{Exponent.} $\ahat$ is the ordinary least-squares slope of
+        $\log F(n)$ on $\log n$ over all sizes.
+  \item \emph{Local exponents.} For test B, DFA is applied to each sliding
+        window of 120 days independently, with $n_{\max}=30$; local estimates
+        are clipped to $[0.05,1.2]$.
+\end{itemize}
+DFA-1 removes linear trends in the profile, i.e.\ constant offsets in the
+series. Higher orders would also remove linear trends in the series, at the
+cost of a larger variance; since level shifts are handled separately and slow
+drift is part of the signal we want to measure, DFA-1 is the appropriate
+choice here. Windows are taken from the start of the series only, not also from
+the end as in some implementations; this discards the remainder and slightly
+increases the variance of $F(n)$ at large scales, which is accounted for by
+the surrogate tests.
+
+\section{Surrogate generator}
+\label{app:gen}
+
+Surrogates for test B and all synthetic series in Section~\ref{sec:validation}
+are generated by spectral synthesis: white Gaussian noise is transformed to the
+frequency domain, multiplied by $|f|^{-(H-1/2)}$, transformed back, and
+normalised to zero mean and unit variance. This is an approximation to fGn,
+because it imposes the asymptotic power law on all frequencies and makes the
+series periodic. Exact fGn can be generated by circulant embedding
+\cite{DaviesHarte1987}, which uses the exact autocovariance
+\eqref{eq:fgn-acf}. Table~\ref{tab:gen} compares the two generators.
+
+\begin{table}[ht]
+\centering
+\caption{Spectral synthesis versus exact fGn (circulant embedding): mean
+DFA exponent and lag-one autocorrelation, 200 series each. Theory:
+$\rho(1)=2^{2H-1}-1$. The empirical $\rho(1)$ of exact fGn is below theory
+because of the small-sample bias of the autocorrelation estimator under long
+memory.}
+\label{tab:gen}
+\small
+\begin{tabular}{c c cc ccc}
+\toprule
+ & & \multicolumn{2}{c}{mean $\ahat$} & \multicolumn{3}{c}{$\rho(1)$} \\
+\cmidrule(lr){3-4}\cmidrule(lr){5-7}
+$H$ & $N$ & spectral & exact & theory & spectral & exact \\
+\midrule
+0.5 & 365 & 0.537 & 0.528 & 0.000 & $-0.009$ & $-0.007$ \\
+0.6 & 365 & 0.622 & 0.619 & 0.149 & 0.115 & 0.139 \\
+0.7 & 365 & 0.711 & 0.726 & 0.320 & 0.256 & 0.296 \\
+0.8 & 365 & 0.804 & 0.813 & 0.516 & 0.410 & 0.456 \\
+0.9 & 365 & 0.899 & 0.918 & 0.741 & 0.565 & 0.623 \\
+\midrule
+0.5 & 730 & 0.522 & 0.522 & 0.000 & $-0.005$ & $-0.002$ \\
+0.7 & 730 & 0.703 & 0.716 & 0.320 & 0.267 & 0.307 \\
+0.9 & 730 & 0.893 & 0.914 & 0.741 & 0.593 & 0.637 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The DFA exponents of the two generators differ by at most $0.02$, well within
+one standard deviation of the estimator. The spectral generator has a
+noticeably lower lag-one autocorrelation, i.e.\ less short-range correlation
+than exact fGn at the same $H$. Since DFA is dominated by intermediate and
+large scales, this has little effect on $\ahat$, and Section~\ref{sec:val-B}
+shows that it does not affect the size of test B. For applications that rely
+on short-lag structure, the exact generator should be used.
+
+\section{Filter-function scaling law}
+\label{app:scaling}
+
+Substituting $u=\omega T$ in Eq.~\eqref{eq:chi} with
+$S(\omega)=A\omega^{-\beta}$ gives
+\begin{equation}
+  \chi(T) = \frac{A}{\pi}\int_0^\infty \Bigl(\frac{u}{T}\Bigr)^{-\beta}
+  \Bigl(\frac{u}{T}\Bigr)^{-2} F(u)\,\frac{du}{T}
+  = \frac{A}{\pi}\,T^{1+\beta}\,G(\text{seq},\beta),
+\end{equation}
+because $F$ depends on $\omega$ only through $\omega T$ once the relative pulse
+positions $t_j/T$ are fixed. Fixing $A$ by $\chi_{\text{Ramsey}}(T_2^*)=1$
+yields Eq.~\eqref{eq:scaling}. The integral $G$ converges at small $u$ if
+$F(u)=O(u^2)$, which holds for free evolution and for any sequence, and
+requires $\beta<1$ for free evolution, where $F(u)\approx u^2$ and the
+integrand behaves as $u^{-\beta}$. At large $u$, $F$ oscillates around
+$4n+2$ and the integrand decays as $u^{-\beta-2}$. In the implementation,
+$\beta$ is therefore clamped to $[0,0.95]$; the numerical integration uses a
+logarithmic grid on $[10^{-4},10^4]$ with analytic contributions below and
+above. For DD sequences with $n\ge1$ and $\sum_j(-1)^j\,t_j$ chosen so that
+the linear term of $F$ vanishes, $F(u)=O(u^4)$ at small $u$ and $G$ remains
+finite for $\beta<3$, which is why DD protects against noise for which
+free evolution decays arbitrarily fast.
+
+\section{Reproducibility}
+\label{app:repro}
+
+All results are produced by the following commands, run from
+\texttt{benchmarks/stage1} unless stated otherwise, after building the Python
+bindings with \texttt{maturin develop --release} in \texttt{pybindings}.
+\begin{itemize}
+  \item Table~\ref{tab:estimator}, Fig.~\ref{fig:estimator}:\\
+        \texttt{python validate\_estimator.py --out ../../paper/figures/validation}
+  \item Table~\ref{tab:groundtruth}, Fig.~\ref{fig:demo-local}:\\
+        \texttt{python make\_demo\_data.py --out data/demo.csv}\\
+        \texttt{python analyze\_hurst.py data/demo.csv --out ../../paper/figures/demo}
+  \item Section~\ref{sec:val-A}--\ref{sec:val-noise},
+        Tables~\ref{tab:testA}, \ref{tab:testB}, \ref{tab:gen}, Figs.~\ref{fig:testA}--\ref{fig:noise}
+        (about 10 minutes on two cores):\\
+        \texttt{python validate\_extended.py --out ../../paper/figures/extended}\\
+        \texttt{python plot\_extended.py ../../paper/figures/extended}
+  \item Section~\ref{sec:dd}, Table~\ref{tab:dd}, Fig.~\ref{fig:dd}
+        (from \texttt{benchmarks/stage2\_dd}, about 3 minutes):\\
+        \texttt{python run\_benchmark.py --out ../../paper/figures/dd}
+  \item Hardware results (Section~\ref{sec:results}):\\
+        \texttt{python fetch\_ibm\_history.py \ldots}\\
+        \texttt{python analyze\_hurst.py data/<backend>.csv --n-surr 1000 --n-surr-tv 500 --out ../../paper/figures/<backend>}
+\end{itemize}
+All random number generators are seeded; repeated runs give identical
+numbers.
 
 \end{document}
