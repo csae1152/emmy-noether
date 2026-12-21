@@ -147,6 +147,7 @@ pub(crate) mod tests {
 
     pub(crate) fn demo_db() -> Connection {
         use crate::analysis::{analyse_all, events, Record, Settings};
+        use crate::profiles::Profile;
         let d0 = chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
         let mut recs = Vec::new();
         for q in 0..12 {
@@ -163,12 +164,13 @@ pub(crate) mod tests {
             }
         }
         let s = Settings::default();
-        let series = analyse_all(&recs, &s);
-        let ev = events(&series, &s);
+        let prof = Profile::load("superconducting").unwrap();
+        let (series, specs, _) = analyse_all(&recs, &prof, &s);
+        let ev = events(&series, &prof, &s);
         // a directory that outlives the test, so SQLite's WAL files stay valid
         let dir = tempfile::tempdir().unwrap().keep();
         let mut conn = crate::db::open(&dir.join("test.db")).unwrap();
-        crate::db::store(&mut conn, "test.csv", &series, &ev).unwrap();
+        crate::db::store(&mut conn, "test.csv", "superconducting", &specs, &series, &ev).unwrap();
         conn
     }
 

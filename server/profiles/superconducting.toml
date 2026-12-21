@@ -1,0 +1,63 @@
+# Superconducting qubits (transmons), e.g. IBM, IQM.
+# Daily resolution matches the published Stage 1 analysis.
+name = "superconducting"
+description = "Transmon processors (IBM, IQM, ...): coherence times, gate and readout errors"
+resolution = "1d"       # bin width: last calibration per bin counts
+max_gap = "3d"          # longer gaps split the series
+min_segment = "20d"     # minimum segment length for level-shift detection
+sync_window = "3d"      # shifts this close on many qubits = one device-wide event
+recent_window = "14d"   # a shift this recent marks the series as "recent shift"
+refine_shifts = false   # off: keeps results identical to the Stage 1 analysis
+
+# transform: log (positive quantities that fluctuate multiplicatively),
+#            logit (probabilities and fidelities), none (frequencies, offsets)
+# direction: higher_is_better | lower_is_better | neutral (drift either way matters)
+# scale and unit only affect display (value * scale, shown with unit)
+
+[[param]]
+name = "t1"
+label = "T1"
+transform = "log"
+direction = "higher_is_better"
+unit = "µs"
+scale = 1e6
+
+[[param]]
+name = "t2"
+label = "T2"
+transform = "log"
+direction = "higher_is_better"
+unit = "µs"
+scale = 1e6
+
+[[param]]
+name = "readout_error"
+label = "Readout error"
+transform = "log"
+direction = "lower_is_better"
+
+[[param]]
+name = "sx_error"
+label = "√X gate error"
+transform = "log"
+direction = "lower_is_better"
+
+[[param]]
+name = "cz_error"
+label = "CZ gate error"
+transform = "log"
+direction = "lower_is_better"
+
+[[param]]
+name = "ecr_error"
+label = "ECR gate error"
+transform = "log"
+direction = "lower_is_better"
+
+[[param]]
+name = "frequency"
+label = "Qubit frequency"
+transform = "none"
+direction = "neutral"
+unit = "GHz"
+scale = 1e-9

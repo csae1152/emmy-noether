@@ -1,4 +1,4 @@
-# emmy-noether – calibration-history web app (v0.1, demo)
+# emmy-noether – calibration-history web app (v0.2, demo)
 
 Reads the calibration history of a quantum processor, finds level shifts,
 separates device-wide events from local qubit anomalies, and shows the fleet
@@ -36,6 +36,47 @@ The workflow `.github/workflows/pages.yml` does exactly this with the
 synthetic demo data on every push to `main` and publishes the result on
 GitHub Pages.
 
+## Platforms
+
+The analysis is configured per hardware platform by a profile. Three are
+built in (`emmy-noether profiles` lists them):
+
+| Profile | Platform | Resolution | Minimum segment | Quantities (examples) |
+|---|---|---|---|---|
+| `superconducting` (default) | transmons (IBM, …) | 1 day | 20 days | T1, T2, readout / gate errors, frequency |
+| `trapped-ion` | ion traps | 6 h | 5 days | 1q/2q gate fidelity, SPAM error, Rabi frequency, frequency offset, heating rate, T2 |
+| `neutral-atom` | Rydberg arrays | 6 h | 5 days | loading probability, atom loss, rearrangement success, CZ fidelity, Rydberg Rabi frequency |
+
+```bash
+./target/release/emmy-noether import lab.csv --profile trapped-ion --db lab.db
+./target/release/emmy-noether import lab.csv --profile ./my_lab.toml --db lab.db   # own profile
+```
+
+A profile (see `server/profiles/*.toml`) sets the time resolution, the gap and
+segment limits, the window for device-wide events, and for every quantity:
+
+- `transform`: `log` (errors, coherence times, heating rates), `logit`
+  (fidelities and probabilities in (0, 1) – a drop from 0.999 to 0.998 is as
+  visible as one from 0.99 to 0.98), or `none` (frequencies, offsets)
+- `direction`: `higher` / `lower` is better, or `neutral` (frequency moves are
+  neither good nor bad – shown as ▲/▼ and coloured by size only)
+- display `unit` and `scale`
+
+Quantities a profile does not know are still analysed (log if positive,
+neutral) and listed after the import, so a new lab can start with the closest
+profile and refine it.
+
+Synthetic ion-trap demo (20 ions, three calibrations a day, a device-wide
+laser event and a local defect on ion 7):
+
+```bash
+python benchmarks/stage1/make_demo_data_ion.py --out /tmp/demo_ion.csv
+./target/release/emmy-noether import /tmp/demo_ion.csv --profile trapped-ion --db demo.db
+```
+
+Databases from v0.1 are reset on first use (schema change) – import the CSV
+files again.
+
 Importing again replaces the data of the backends in the file. Other backends
 in the same database stay.
 
@@ -48,27 +89,34 @@ Input columns: `backend, calibrated_at, qubit, param, value`
 |---|---|
 | Fleet overview | Key figures, status of all series, heatmap of each qubit's deviation from its own median (vertical bands = device-wide events, horizontal streaks = single qubits), watch list |
 | Level shifts | All detected shifts on a timeline and in a table, classified as device-wide or local, with size and direction |
-| Qubit | Daily values per quantity with segment means and detected shifts, status and DFA exponent |
+| Qubit | Values per quantity (at the profile's resolution) with segment means and detected shifts, status and DFA exponent |
 
 ## Method
 
-The preprocessing is the one of the Stage 1 analysis and gives identical
-results (checked on the demo data set: same daily series and same change
-points in all 96 series):
+With the `superconducting` profile the preprocessing is the one of the
+Stage 1 analysis and gives identical results (checked on the demo data set:
+same daily series and same change points in all 96 series):
 
-- daily series: last calibration per day, gaps ≤ 3 days interpolated, longer
-  gaps split the series (the longest piece is kept)
-- log transform, clipping at median ± 6 robust sd
-- level shifts: binary segmentation, minimum segment 20 days, penalty
-  8 · σ² · ln n with σ the robust spread of the series
-  (`emmy_noether_core::level_shift`)
-- **device-wide** shift: at least 10 % of the device's qubits (and at least 3)
-  have a shift within ± 3 days; otherwise **local**
-- status per series: *insufficient data* (< 120 days), *recent shift*
-  (shift in the last 14 days), *drifting* (DFA α ≥ 1 after shift removal),
+- binned series: last calibration per bin (1 day / 6 h), gaps up to the
+  profile's `max_gap` interpolated, longer gaps split the series (the longest
+  piece is kept)
+- transform per quantity (log / logit / none), clipping at median ± 6 robust sd
+- level shifts: binary segmentation with the profile's minimum segment,
+  penalty 8 · σ² · ln n with σ the robust spread of the series
+  (`emmy_noether_core::level_shift`). Profiles with `refine_shifts = true`
+  (ion traps, neutral atoms) run a second pass with σ re-estimated from the
+  residuals of the first, so a small shift next to a large one is not missed
+  (on persistent noise with H = 0.75: small-shift detection 0 % → 65 %, false
+  breaks per series 0.007 in both)
+- **device-wide** shift: more qubits shift within the profile's `sync_window`
+  than chance explains – at least 3, at least 10 % of the qubits, and above
+  the 99.9 % quantile of the Poisson count expected from the other qubits'
+  shift rate; otherwise **local**
+- status per series: *insufficient data* (< 120 points), *recent shift*
+  (shift within `recent_window`), *drifting* (DFA α ≥ 1 after shift removal),
   *persistent* (α > 0.65), *noise only* (otherwise)
 
-## Not in v0.1
+## Not yet included
 
 Continuous ingestion, alerts, user accounts, PDF reports, forecasts in the UI
 (see `benchmarks/stage1b_forecast`), uncertainty intervals. These follow once a
@@ -78,7 +126,8 @@ pilot partner shows which of them matter.
 
 | File | Content |
 |---|---|
-| `src/analysis.rs` | CSV import, daily series, transform, status, event classification |
+| `src/profiles.rs`, `profiles/*.toml` | Platform profiles: resolution, limits, transform and direction per quantity |
+| `src/analysis.rs` | CSV import, binned series, transform, status, chance-aware event classification |
 | `src/db.rs` | SQLite schema and queries |
 | `src/views.rs` | Page view models and links, shared by server and static export |
 | `src/web.rs` | axum routes, JSON API, embedded assets |

@@ -38,7 +38,7 @@ pub fn export(conn: &Connection, out: &Path, banner: &str) -> Result<usize> {
         return Ok(n);
     }
     for backend in &backends {
-        let params = db::params_of(conn, backend)?;
+        let params: Vec<String> = db::params(conn, backend)?.into_iter().map(|p| p.param).collect();
         // overview: one page per quantity, plus the default one without suffix
         let default = views::overview(conn, L, banner, backend, None)?.render()?;
         write(&L.overview(backend, None), default.as_bytes())?;

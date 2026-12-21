@@ -10,6 +10,7 @@ on:
       - "server/**"
       - "core/**"
       - "benchmarks/stage1/make_demo_data.py"
+      - "benchmarks/stage1/make_demo_data_ion.py"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -40,12 +41,15 @@ jobs:
           pip install dist/*.whl
 
       - name: Generate synthetic demo data
-        run: python benchmarks/stage1/make_demo_data.py --out demo.csv
+        run: |
+          python benchmarks/stage1/make_demo_data.py --out demo.csv
+          python benchmarks/stage1/make_demo_data_ion.py --out demo_ion.csv
 
       - name: Build app, analyse, export
         run: |
           cargo build --release -p emmy-noether-server
           ./target/release/emmy-noether --db demo.db import demo.csv
+          ./target/release/emmy-noether --db demo.db import demo_ion.csv --profile trapped-ion
           ./target/release/emmy-noether --db demo.db export --out site \
             --banner "Demo with synthetic calibration data – no real device"
 

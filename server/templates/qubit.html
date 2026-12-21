@@ -10,7 +10,7 @@
     <h2>{{ c.label }}</h2>
     <span class="chip status-{{ c.status_key }}"><span class="dot"></span>{{ c.status }}</span>
   </div>
-  <p class="facts">Latest {{ c.last_value }} · {{ c.n_shifts }} level shifts · DFA α after shift removal {{ c.alpha }} · {{ c.days }} days</p>
+  <p class="facts">Latest {{ c.last_value }} · {{ c.n_shifts }} level shifts · DFA α after shift removal {{ c.alpha }} · {{ c.points }}</p>
   <div class="chart series" id="series-{{ c.param }}" data-param="{{ c.param }}"></div>
 </section>
 {% endfor %}

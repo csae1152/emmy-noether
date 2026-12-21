@@ -1,0 +1,58 @@
+# Neutral-atom processors, e.g. Pasqal, planqc, QuEra.
+name = "neutral-atom"
+description = "Neutral-atom processors: loading, atom loss, rearrangement, Rydberg gates"
+resolution = "6h"
+max_gap = "1d"
+min_segment = "5d"
+sync_window = "1d"
+recent_window = "3d"
+# second segmentation pass: finds a small shift next to a large one (e.g. a
+# laser-power drop followed by a local defect); slightly more false breaks in
+# strongly persistent series
+refine_shifts = true
+
+[[param]]
+name = "loading_probability"
+label = "Loading probability"
+transform = "logit"
+direction = "higher_is_better"
+
+[[param]]
+name = "atom_loss"
+label = "Atom loss per cycle"
+transform = "logit"
+direction = "lower_is_better"
+
+[[param]]
+name = "rearrangement_success"
+label = "Rearrangement success"
+transform = "logit"
+direction = "higher_is_better"
+
+[[param]]
+name = "cz_fidelity"
+label = "CZ (Rydberg) gate fidelity"
+transform = "logit"
+direction = "higher_is_better"
+
+[[param]]
+name = "readout_fidelity"
+label = "Readout fidelity"
+transform = "logit"
+direction = "higher_is_better"
+
+[[param]]
+name = "rydberg_rabi_frequency"
+label = "Rydberg Rabi frequency"
+transform = "none"
+direction = "neutral"
+unit = "MHz"
+scale = 1e-6
+
+[[param]]
+name = "t2"
+label = "T2 (coherence)"
+transform = "log"
+direction = "higher_is_better"
+unit = "ms"
+scale = 1e3

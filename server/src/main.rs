@@ -1,12 +1,14 @@
 //! `emmy-noether` – calibration-history analytics.
 //!
 //!     emmy-noether import data/ibm_fez.csv --db noether.db
+//!     emmy-noether import lab.csv --profile trapped-ion --db noether.db
 //!     emmy-noether serve --db noether.db          # http://localhost:8080
 //!     emmy-noether export --db noether.db --out site   # static site
 
 mod analysis;
 mod db;
 mod export;
+mod profiles;
 mod views;
 mod web;
 
@@ -31,16 +33,15 @@ enum Cmd {
     /// and store the results; replaces earlier data of the same backends.
     Import {
         csv: PathBuf,
-        /// Minimum segment length for level-shift detection [days]
-        #[arg(long, default_value_t = 20)]
-        min_seg: usize,
-        /// Penalty factor k in k * sigma^2 * ln(n)
-        #[arg(long, default_value_t = 8.0)]
-        penalty: f64,
-        /// Shifts within this many days count as one event
-        #[arg(long, default_value_t = 3)]
-        sync_window: i64,
+        /// Platform profile: superconducting, trapped-ion, neutral-atom, or a path to a TOML file
+        #[arg(long, default_value = "superconducting")]
+        profile: String,
+        /// Override the penalty factor k in k * sigma^2 * ln(n) of the level-shift detection
+        #[arg(long)]
+        penalty: Option<f64>,
     },
+    /// List the built-in platform profiles and their quantities.
+    Profiles,
     /// Write all pages and data as static files (for GitHub Pages and similar hosts).
     Export {
         /// Output directory
@@ -61,30 +62,47 @@ enum Cmd {
 async fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
-        Cmd::Import { csv, min_seg, penalty, sync_window } => {
-            let settings = analysis::Settings {
-                min_seg,
-                penalty_factor: penalty,
-                sync_window_days: sync_window,
-                ..Default::default()
-            };
+        Cmd::Import { csv, profile, penalty } => {
+            let prof = profiles::Profile::load(&profile)?;
+            let mut settings = analysis::Settings::default();
+            if let Some(k) = penalty {
+                settings.penalty_factor = k;
+            }
             let t = std::time::Instant::now();
             let records = analysis::read_csv(&csv)?;
-            let series = analysis::analyse_all(&records, &settings);
-            let events = analysis::events(&series, &settings);
+            let (series, specs, unknown) = analysis::analyse_all(&records, &prof, &settings);
+            let events = analysis::events(&series, &prof, &settings);
             let mut conn = db::open(&cli.db)?;
-            db::store(&mut conn, &csv.display().to_string(), &series, &events)?;
+            db::store(&mut conn, &csv.display().to_string(), &prof.name, &specs, &series, &events)?;
             let n_sync = events.iter().filter(|e| e.synchronous).count();
             println!(
-                "{} rows -> {} series, {} level shifts ({} device-wide, {} local) in {:.1} s -> {}",
+                "{} rows -> {} series, {} level shifts ({} device-wide, {} local) in {:.1} s -> {}  [profile {}]",
                 records.len(),
                 series.len(),
                 events.len(),
                 n_sync,
                 events.len() - n_sync,
                 t.elapsed().as_secs_f64(),
-                cli.db.display()
+                cli.db.display(),
+                prof.name
             );
+            if !unknown.is_empty() {
+                println!(
+                    "note: quantities not in profile '{}' were analysed without transform: {}",
+                    prof.name,
+                    unknown.join(", ")
+                );
+            }
+        }
+        Cmd::Profiles => {
+            for (name, _) in profiles::BUILTIN {
+                let p = profiles::Profile::load(name)?;
+                println!("{name}  ({} h bins) – {}", p.step_s / 3600, p.description);
+                for q in &p.params {
+                    println!("    {:<24} {:<28} {:<6} {}", q.name, q.label, q.transform.as_str(), q.direction.as_str());
+                }
+            }
+            println!("\nCustom profile: copy server/profiles/*.toml, edit, and pass its path to --profile.");
         }
         Cmd::Export { out, banner } => {
             let conn = db::open(&cli.db)?;

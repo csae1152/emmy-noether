@@ -1,0 +1,80 @@
+# Trapped-ion processors, e.g. AQT, eleQtron, Quantinuum, IonQ.
+# These systems are often recalibrated several times a day; 6-hour bins keep
+# that information without interpolating across nights.
+name = "trapped-ion"
+description = "Trapped-ion processors: gate fidelities, Rabi frequency, heating rate, qubit frequency"
+resolution = "6h"
+max_gap = "1d"
+min_segment = "5d"
+sync_window = "1d"
+recent_window = "3d"
+# second segmentation pass: finds a small shift next to a large one (e.g. a
+# laser-power drop followed by a local defect); slightly more false breaks in
+# strongly persistent series
+refine_shifts = true
+
+[[param]]
+name = "single_qubit_fidelity"
+label = "1-qubit gate fidelity"
+transform = "logit"
+direction = "higher_is_better"
+
+[[param]]
+name = "two_qubit_fidelity"
+label = "2-qubit gate fidelity"
+transform = "logit"
+direction = "higher_is_better"
+
+[[param]]
+name = "single_qubit_error"
+label = "1-qubit gate error"
+transform = "log"
+direction = "lower_is_better"
+
+[[param]]
+name = "two_qubit_error"
+label = "2-qubit gate error"
+transform = "log"
+direction = "lower_is_better"
+
+[[param]]
+name = "spam_error"
+label = "SPAM error"
+transform = "log"
+direction = "lower_is_better"
+
+[[param]]
+name = "readout_fidelity"
+label = "Readout fidelity"
+transform = "logit"
+direction = "higher_is_better"
+
+[[param]]
+name = "rabi_frequency"
+label = "Rabi frequency"
+transform = "none"
+direction = "neutral"
+unit = "kHz"
+scale = 1e-3
+
+[[param]]
+name = "qubit_frequency_offset"
+label = "Qubit frequency offset"
+transform = "none"
+direction = "neutral"
+unit = "Hz"
+
+[[param]]
+name = "heating_rate"
+label = "Heating rate"
+transform = "log"
+direction = "lower_is_better"
+unit = "quanta/s"
+
+[[param]]
+name = "t2"
+label = "T2 (coherence)"
+transform = "log"
+direction = "higher_is_better"
+unit = "ms"
+scale = 1e3

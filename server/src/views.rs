@@ -5,6 +5,8 @@
 //! between the modes is the `Links` value: absolute routes and JSON API
 //! endpoints for the server, flat relative file names for the static site.
 
+use std::collections::HashMap;
+
 use anyhow::Result;
 use askama::Template;
 use rusqlite::Connection;
@@ -157,6 +159,8 @@ pub struct OverviewPage {
     pub backend: String,
     pub n_qubits: i64,
     pub period: String,
+    pub platform: String,
+    pub heatmap_ends: String,
     pub median_alpha: String,
     pub n_sync: i64,
     pub n_local: i64,
@@ -177,6 +181,8 @@ pub struct EventView {
     pub synchronous: bool,
     pub size: String,
     pub worse: bool,
+    pub neutral: bool,
+    pub direction: &'static str,
     pub n_sync: i64,
 }
 
@@ -200,7 +206,7 @@ pub struct SeriesCard {
     pub alpha: String,
     pub n_shifts: i64,
     pub last_value: String,
-    pub days: i64,
+    pub points: String,
 }
 
 #[derive(Template)]
@@ -214,21 +220,28 @@ pub struct QubitPage {
     pub cards: Vec<SeriesCard>,
 }
 
-pub fn param_label(p: &str) -> String {
-    match p {
-        "t1" => "T1".into(),
-        "t2" => "T2".into(),
-        "readout_error" => "Readout error".into(),
-        "sx_error" => "√X gate error".into(),
-        other => other.to_string(),
-    }
+fn label_of(info: &HashMap<String, db::ParamInfo>, p: &str) -> String {
+    info.get(p).map_or(p.to_string(), |i| i.label.clone())
 }
 
-fn fmt_value(param: &str, v: f64) -> String {
-    match param {
-        "t1" | "t2" => format!("{:.1} µs", v * 1e6),
-        _ if v.abs() < 1e-2 => format!("{:.2e}", v),
-        _ => format!("{:.4}", v),
+/// Value with unit, about four significant digits.
+fn fmt_value(info: Option<&db::ParamInfo>, v: f64) -> String {
+    let (x, unit) = info.map_or((v, ""), |i| (v * i.scale, i.unit.as_str()));
+    let num = if x != 0.0 && (x.abs() < 1e-2 || x.abs() >= 1e5) {
+        format!("{x:.2e}")
+    } else if x.abs() >= 100.0 {
+        format!("{x:.1}")
+    } else {
+        format!("{x:.4}")
+    };
+    if unit.is_empty() { num } else { format!("{num} {unit}") }
+}
+
+fn fmt_step(step_s: i64) -> String {
+    match step_s {
+        s if s % 86_400 == 0 => format!("{} d", s / 86_400),
+        s if s % 3600 == 0 => format!("{} h", s / 3600),
+        s => format!("{} min", s / 60),
     }
 }
 
@@ -236,9 +249,9 @@ fn fmt_alpha(a: Option<f64>) -> String {
     a.map_or("–".into(), |a| format!("{a:.2}"))
 }
 
-/// Default quantity shown first: T1 if present.
-pub fn default_param(params: &[String]) -> String {
-    if params.iter().any(|p| p == "t1") { "t1".into() } else { params.first().cloned().unwrap_or_default() }
+/// Default quantity shown first: the first one of the profile.
+pub fn default_param(params: &[db::ParamInfo]) -> String {
+    params.first().map(|p| p.param.clone()).unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------
@@ -248,24 +261,30 @@ pub fn default_param(params: &[String]) -> String {
 pub fn overview(conn: &Connection, links: Links, banner: &str, backend: &str, param: Option<&str>) -> Result<OverviewPage> {
     let all = db::backends(conn)?;
     let s = db::summary(conn, backend)?;
+    let plist = db::params(conn, backend)?;
+    let info = db::param_map(conn, backend)?;
     let param = param
-        .filter(|p| s.params.iter().any(|x| x == p))
+        .filter(|p| plist.iter().any(|x| x.param == *p))
         .map(str::to_string)
-        .unwrap_or_else(|| default_param(&s.params));
+        .unwrap_or_else(|| default_param(&plist));
     let watch = db::watchlist(conn, backend, 12)?
         .into_iter()
         .map(|w| WatchRow {
             qubit: w.qubit,
             href: links.qubit(backend, w.qubit),
-            param: param_label(&w.param),
+            deviation: if info.get(&w.param).is_some_and(|i| i.neutral()) {
+                format!("{:+.1} sd (±)", w.last_deviation)
+            } else {
+                format!("{:+.1} sd", w.last_deviation)
+            },
+            param: label_of(&info, &w.param),
             status: Status::label(&w.status).into(),
             status_key: w.status,
-            deviation: format!("{:+.1} sd", w.last_deviation),
             n_shifts: w.n_shifts,
         })
         .collect();
     let last_import = db::last_import(conn)?
-        .map(|(f, t)| {
+        .map(|(f, t, _)| {
             let name = std::path::Path::new(&f).file_name().map_or(f.clone(), |n| n.to_string_lossy().into_owned());
             format!("Data: {} · analysed {}", name, &t[..10])
         })
@@ -273,7 +292,8 @@ pub fn overview(conn: &Connection, links: Links, banner: &str, backend: &str, pa
     Ok(OverviewPage {
         nav: Nav::new(links, &all, backend, "overview", banner),
         n_qubits: s.n_qubits,
-        period: format!("{} – {}", s.first_day, s.last_day),
+        period: format!("{} – {}", s.first, s.last),
+        platform: if s.profile.is_empty() { fmt_step(s.step_s) } else { format!("{} · {} bins", s.profile, fmt_step(s.step_s)) },
         median_alpha: fmt_alpha(s.median_alpha),
         n_sync: s.n_sync_events,
         n_local: s.n_local_events,
@@ -282,11 +302,15 @@ pub fn overview(conn: &Connection, links: Links, banner: &str, backend: &str, pa
             .iter()
             .map(|(k, c)| StatusChip { key: k.clone(), label: Status::label(k).into(), count: *c })
             .collect(),
-        tabs: s
-            .params
+        tabs: plist
             .iter()
-            .map(|p| Tab { label: param_label(p), href: links.overview(backend, Some(p)), active: *p == param })
+            .map(|p| Tab { label: p.label.clone(), href: links.overview(backend, Some(&p.param)), active: p.param == param })
             .collect(),
+        heatmap_ends: if info.get(&param).is_some_and(|i| i.neutral()) {
+            "Red = higher than usual for that qubit, blue = lower".into()
+        } else {
+            "Red = worse than usual for that qubit, blue = better".into()
+        },
         heatmap_src: links.heatmap_data(backend, &param),
         qubit_pattern: links.qubit_pattern(backend),
         watch,
@@ -297,6 +321,7 @@ pub fn overview(conn: &Connection, links: Links, banner: &str, backend: &str, pa
 
 pub fn events(conn: &Connection, links: Links, banner: &str, backend: &str) -> Result<EventsPage> {
     let all = db::backends(conn)?;
+    let info = db::param_map(conn, backend)?;
     let ev = db::events(conn, backend)?;
     let n_sync = ev.iter().filter(|e| e.synchronous).count();
     let rows = ev
@@ -304,9 +329,16 @@ pub fn events(conn: &Connection, links: Links, banner: &str, backend: &str) -> R
         .map(|e| EventView {
             kind: if e.synchronous { "Device-wide".into() } else { "Local".into() },
             synchronous: e.synchronous,
-            size: format!("{:+.1} sd", e.size_sd),
+            size: format!("{:.1} sd", e.size_sd.abs()),
             worse: e.size_sd > 0.0,
-            param: param_label(&e.param),
+            direction: match (e.neutral, e.size_sd > 0.0) {
+                (true, true) => "▲ higher",
+                (true, false) => "▼ lower",
+                (false, true) => "▲ worse",
+                (false, false) => "▼ better",
+            },
+            neutral: e.neutral,
+            param: label_of(&info, &e.param),
             href: links.qubit(backend, e.qubit),
             date: e.date,
             qubit: e.qubit,
@@ -327,6 +359,7 @@ pub fn events(conn: &Connection, links: Links, banner: &str, backend: &str) -> R
 /// `None` if the qubit has no data.
 pub fn qubit(conn: &Connection, links: Links, banner: &str, backend: &str, qubit: i64) -> Result<Option<QubitPage>> {
     let all = db::backends(conn)?;
+    let info = db::param_map(conn, backend)?;
     let series = db::qubit_series(conn, backend, qubit)?;
     if series.is_empty() {
         return Ok(None);
@@ -334,13 +367,13 @@ pub fn qubit(conn: &Connection, links: Links, banner: &str, backend: &str, qubit
     let cards = series
         .iter()
         .map(|s| SeriesCard {
-            label: param_label(&s.param),
+            label: s.label.clone(),
             status: Status::label(&s.status).into(),
             status_key: s.status.clone(),
             alpha: fmt_alpha(s.alpha_corr),
             n_shifts: s.n_shifts,
-            last_value: fmt_value(&s.param, s.last_value),
-            days: s.n,
+            last_value: fmt_value(info.get(&s.param), s.last_value),
+            points: format!("{} points at {} resolution", s.n, fmt_step(s.step_s)),
             param: s.param.clone(),
         })
         .collect();

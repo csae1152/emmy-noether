@@ -36,7 +36,8 @@ emmy-noether/
 │   └── stage2_dd/           Stage 2 benchmark: noise-aware DD vs Qiskit's
 │                             default under 1/f noise (filter functions)
 ├── server/                  Web app: calibration-history analytics (import,
-│                             level shifts, device-wide vs local, fleet view)
+│                             level shifts, device-wide vs local, fleet view;
+│                             profiles for superconducting, ion-trap, neutral-atom)
 ├── examples/
 │   └── noise_aware_dd_pass.py  Qiskit TransformationPass: replaces each idle
 │                             window by the DD sequence plan_dd_robust picks

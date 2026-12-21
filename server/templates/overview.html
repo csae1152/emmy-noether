@@ -3,7 +3,8 @@
 {% block content %}
 <section class="kpis">
   <div class="kpi"><span class="kpi-label">Qubits</span><span class="kpi-value">{{ n_qubits }}</span></div>
-  <div class="kpi"><span class="kpi-label">Period</span><span class="kpi-value small">{{ period }}</span></div>
+  <div class="kpi"><span class="kpi-label">Period</span><span class="kpi-value small">{{ period }}</span>
+    <span class="kpi-sub">{{ platform }}</span></div>
   <div class="kpi"><span class="kpi-label">Level shifts</span><span class="kpi-value">{{ n_sync + n_local }}</span>
     <span class="kpi-sub">{{ n_sync }} device-wide · {{ n_local }} local</span></div>
   <div class="kpi"><span class="kpi-label">Median DFA α</span><span class="kpi-value">{{ median_alpha }}</span>
@@ -26,7 +27,7 @@
       {% endfor %}
     </div>
   </div>
-  <p class="caption">Red = worse than usual for that qubit, blue = better, in robust standard deviations.
+  <p class="caption">{{ heatmap_ends }}, in robust standard deviations.
     Vertical bands across many qubits are device-wide events; horizontal streaks are single qubits.
     Click a cell to open the qubit.</p>
   <div id="heatmap" class="chart tall" data-src="{{ heatmap_src }}" data-qubit="{{ qubit_pattern }}"></div>

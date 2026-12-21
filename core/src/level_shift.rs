@@ -107,6 +107,26 @@ pub fn detect_level_shifts(x: &[f64], min_seg: usize, penalty_factor: f64) -> Se
     Segmentation { breaks, segment_means }
 }
 
+/// Two-pass variant for series with several shifts of different size: the
+/// first pass uses the robust spread of the whole series (inflated by large
+/// shifts, so smaller shifts can be missed); the second pass re-estimates the
+/// spread from the residuals of the first pass and segments again. Without
+/// shifts in the first pass the result is identical to `detect_level_shifts`.
+pub fn detect_level_shifts_refined(x: &[f64], min_seg: usize, penalty_factor: f64) -> Segmentation {
+    let first = detect_level_shifts(x, min_seg, penalty_factor);
+    if first.breaks.is_empty() {
+        return first;
+    }
+    let sigma_total = mad_sigma(x).max(1e-12);
+    let sigma_resid = mad_sigma(&first.residuals(x)).max(1e-12);
+    if sigma_resid >= sigma_total {
+        return first;
+    }
+    // same algorithm with the penalty scaled to the residual spread
+    let factor = penalty_factor * (sigma_resid / sigma_total).powi(2);
+    detect_level_shifts(x, min_seg, factor)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,9 +166,37 @@ mod tests {
     }
 
     #[test]
+    fn refined_finds_small_shift_next_to_large_one() {
+        let mut x = generate_colored_noise(240, 0.5, 21);
+        for v in &mut x[100..] {
+            *v -= 2.0; // small shift
+        }
+        for v in &mut x[160..] {
+            *v -= 8.0; // large shift
+        }
+        let plain = detect_level_shifts(&x, 20, 8.0);
+        let refined = detect_level_shifts_refined(&x, 20, 8.0);
+        assert!(refined.breaks.len() >= plain.breaks.len());
+        assert_eq!(refined.breaks.len(), 2, "plain {:?} refined {:?}", plain.breaks, refined.breaks);
+        assert!((refined.breaks[0] as i64 - 100).abs() <= 3 && (refined.breaks[1] as i64 - 160).abs() <= 3);
+    }
+
+    #[test]
+    fn refined_does_not_oversegment_persistent_noise() {
+        // persistent noise without shifts: false breaks must stay rare
+        let mut false_breaks = 0;
+        for seed in 0..200u64 {
+            let x = generate_colored_noise(240, 0.75, 1000 + seed);
+            false_breaks += detect_level_shifts_refined(&x, 20, 8.0).breaks.len();
+        }
+        assert!(false_breaks <= 10, "{false_breaks} false breaks in 200 series");
+    }
+
+    #[test]
     fn median_and_mad() {
         assert_eq!(median(&[3.0, 1.0, 2.0]), 2.0);
         assert_eq!(median(&[4.0, 1.0, 2.0, 3.0]), 2.5);
         assert!((mad_sigma(&[1.0, 2.0, 3.0, 4.0, 100.0]) - 1.4826).abs() < 1e-12);
     }
 }
+

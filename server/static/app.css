@@ -53,6 +53,7 @@ table.data td { border-bottom: 1px solid var(--rule); padding: 6px 8px; }
 .num { text-align: right; font-variant-numeric: tabular-nums; }
 td.worse { color: #b8292a; }
 td.better { color: #1b64be; }
+td.neutral { color: var(--ink); }
 .crumbs { color: var(--ink-2); margin: 0; }
 .cards .panel { margin-bottom: 12px; }
 .empty { background: var(--surface); border: 1px solid var(--rule); border-radius: 10px; padding: 24px; }
