@@ -3,3 +3,6 @@ __pycache__/
 *.so
 benchmarks/stage1/data/
 benchmarks/stage1/results/
+*.db
+*.db-wal
+*.db-shm

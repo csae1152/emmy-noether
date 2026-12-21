@@ -27,11 +27,13 @@ pub mod cost;
 pub mod dd_synth;
 pub mod filter_fn;
 pub mod hurst;
+pub mod level_shift;
 pub mod noise_gen;
 
 pub use cost::{predicted_fidelity, schedule_cost, IdleSlot};
 pub use dd_synth::{plan_dd, plan_dd_robust, synthesize_dd_sequence, DdKind, DdPlan};
 pub use hurst::{dfa_fluctuation_curve, estimate_hurst_dfa, estimate_local_hurst};
+pub use level_shift::{detect_level_shifts, Segmentation};
 pub use noise_gen::generate_colored_noise;
 
 /// High-level convenience function: derive a DD sequence for a given time

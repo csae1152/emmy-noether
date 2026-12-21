@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}{{ backend }}{% endblock %}
+{% block content %}
+<section class="kpis">
+  <div class="kpi"><span class="kpi-label">Qubits</span><span class="kpi-value">{{ n_qubits }}</span></div>
+  <div class="kpi"><span class="kpi-label">Period</span><span class="kpi-value small">{{ period }}</span></div>
+  <div class="kpi"><span class="kpi-label">Level shifts</span><span class="kpi-value">{{ n_sync + n_local }}</span>
+    <span class="kpi-sub">{{ n_sync }} device-wide · {{ n_local }} local</span></div>
+  <div class="kpi"><span class="kpi-label">Median DFA α</span><span class="kpi-value">{{ median_alpha }}</span>
+    <span class="kpi-sub">0.5 = no memory</span></div>
+</section>
+
+<section class="statuses">
+  {% for s in statuses %}
+  <span class="chip status-{{ s.key }}"><span class="dot"></span>{{ s.label }} <b>{{ s.count }}</b></span>
+  {% endfor %}
+  <span class="hint">series (qubit × quantity)</span>
+</section>
+
+<section class="panel">
+  <div class="panel-head">
+    <h2>Deviation from each qubit's own median</h2>
+    <div class="tabs">
+      {% for (key, label) in params %}
+      <a href="/?backend={{ backend }}&param={{ key }}" {% if key.as_str() == param.as_str() %}class="active"{% endif %}>{{ label }}</a>
+      {% endfor %}
+    </div>
+  </div>
+  <p class="caption">Red = worse than usual for that qubit, blue = better, in robust standard deviations.
+    Vertical bands across many qubits are device-wide events; horizontal streaks are single qubits.
+    Click a cell to open the qubit.</p>
+  <div id="heatmap" class="chart tall" data-backend="{{ backend }}" data-param="{{ param }}"></div>
+</section>
+
+<section class="panel">
+  <h2>Watch list</h2>
+  <p class="caption">Series with a recent level shift first, then the largest current deviation.</p>
+  <table class="data">
+    <thead><tr><th>Qubit</th><th>Quantity</th><th>Status</th><th class="num">Current deviation</th><th class="num">Level shifts</th></tr></thead>
+    <tbody>
+    {% for w in watch %}
+    <tr>
+      <td><a href="/qubit/{{ backend }}/{{ w.qubit }}">Q{{ w.qubit }}</a></td>
+      <td>{{ w.param }}</td>
+      <td><span class="chip status-{{ w.status_key }}"><span class="dot"></span>{{ w.status }}</span></td>
+      <td class="num">{{ w.deviation }}</td>
+      <td class="num">{{ w.n_shifts }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+<footer class="foot">{{ last_import }}</footer>
+{% endblock %}

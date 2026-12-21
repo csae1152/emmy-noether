@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Level shifts · {{ backend }}{% endblock %}
+{% block content %}
+<section class="panel">
+  <h2>{{ n_sync + n_local }} level shifts: {{ n_sync }} device-wide, {{ n_local }} local</h2>
+  <p class="caption">Each mark is a detected jump in one qubit's calibration. Device-wide: many qubits
+    shifted within ±3 days (cryostat, electronics, maintenance). Local: one qubit alone (e.g. a TLS defect).
+    Upward triangles are degradations, downward improvements.</p>
+  <div id="events" class="chart tall" data-backend="{{ backend }}"></div>
+</section>
+<section class="panel">
+  <h2>All shifts</h2>
+  <table class="data">
+    <thead><tr><th>Date</th><th>Qubit</th><th>Quantity</th><th>Type</th><th class="num">Size</th><th class="num">Qubits within ±3 d</th></tr></thead>
+    <tbody>
+    {% for e in rows %}
+    <tr>
+      <td>{{ e.date }}</td>
+      <td><a href="/qubit/{{ backend }}/{{ e.qubit }}">Q{{ e.qubit }}</a></td>
+      <td>{{ e.param }}</td>
+      <td><span class="chip {% if e.synchronous %}kind-sync{% else %}kind-local{% endif %}"><span class="dot"></span>{{ e.kind }}</span></td>
+      <td class="num {% if e.worse %}worse{% else %}better{% endif %}">{% if e.worse %}▲ worse{% else %}▼ better{% endif %} {{ e.size }}</td>
+      <td class="num">{{ e.n_sync }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endblock %}

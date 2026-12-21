@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="empty">
+  <h1>No data yet</h1>
+  <p>Import a calibration history first:</p>
+  <pre>emmy-noether import data/ibm_fez.csv --db noether.db</pre>
+  <p>The CSV needs the columns <code>backend, calibrated_at, qubit, param, value</code>
+  (the format of <code>benchmarks/stage1/fetch_ibm_history.py</code>).</p>
+</section>
+{% endblock %}

@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Emmy Noether{% endblock %} · Emmy Noether</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/echarts.min.js"></script>
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/">Emmy Noether</a>
+  <nav>
+    <a href="/?backend={{ nav.current }}" {% if nav.active == "overview" %}class="active"{% endif %}>Fleet overview</a>
+    <a href="/events?backend={{ nav.current }}" {% if nav.active == "events" %}class="active"{% endif %}>Level shifts</a>
+  </nav>
+  {% if nav.backends.len() > 1 %}
+  <form class="backend" method="get" action="/">
+    <label for="backend">Device</label>
+    <select id="backend" name="backend" onchange="this.form.submit()">
+      {% for b in nav.backends %}
+      <option value="{{ b }}" {% if b.as_str() == nav.current.as_str() %}selected{% endif %}>{{ b }}</option>
+      {% endfor %}
+    </select>
+  </form>
+  {% else if nav.backends.len() == 1 %}
+  <span class="backend-name">{{ nav.current }}</span>
+  {% endif %}
+</header>
+<main>
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>

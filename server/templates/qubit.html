@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Q{{ qubit }} · {{ backend }}{% endblock %}
+{% block content %}
+<p class="crumbs"><a href="/?backend={{ backend }}">{{ backend }}</a> › Qubit {{ qubit }}</p>
+<h1>Qubit {{ qubit }}</h1>
+<div class="cards" data-backend="{{ backend }}" data-qubit="{{ qubit }}">
+{% for c in cards %}
+<section class="panel">
+  <div class="panel-head">
+    <h2>{{ c.label }}</h2>
+    <span class="chip status-{{ c.status_key }}"><span class="dot"></span>{{ c.status }}</span>
+  </div>
+  <p class="facts">Latest {{ c.last_value }} · {{ c.n_shifts }} level shifts · DFA α after shift removal {{ c.alpha }} · {{ c.days }} days</p>
+  <div class="chart series" id="series-{{ c.param }}" data-param="{{ c.param }}"></div>
+</section>
+{% endfor %}
+</div>
+{% endblock %}
