@@ -115,6 +115,12 @@ pub fn params_of(conn: &Connection, backend: &str) -> Result<Vec<String>> {
     Ok(rows)
 }
 
+pub fn qubits_of(conn: &Connection, backend: &str) -> Result<Vec<i64>> {
+    let mut st = conn.prepare("SELECT DISTINCT qubit FROM series WHERE backend = ?1 ORDER BY qubit")?;
+    let rows = st.query_map([backend], |r| r.get(0))?.collect::<rusqlite::Result<Vec<i64>>>()?;
+    Ok(rows)
+}
+
 pub fn summary(conn: &Connection, backend: &str) -> Result<BackendSummary> {
     let n_qubits: i64 = conn.query_row("SELECT COUNT(DISTINCT qubit) FROM series WHERE backend = ?1", [backend], |r| r.get(0))?;
     let (first_day, last_day): (String, String) = conn.query_row(

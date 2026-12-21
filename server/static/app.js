@@ -15,9 +15,8 @@
   // ---- fleet heatmap -------------------------------------------------------
   const hm = document.getElementById('heatmap');
   if (hm) {
-    const { backend, param } = hm.dataset;
     hm.style.height = '520px';
-    get(`/api/heatmap?backend=${encodeURIComponent(backend)}&param=${encodeURIComponent(param)}`).then(d => {
+    get(hm.dataset.src).then(d => {
       const rows = d.qubits.length;
       const rowPx = rows <= 40 ? 14 : rows <= 120 ? 6 : 4;
       hm.style.height = Math.max(260, 90 + rows * rowPx) + 'px';
@@ -36,15 +35,14 @@
                      inRange: { color: DIVERGING } },
         series: [{ type: 'heatmap', data: d.cells, progressive: 20000, emphasis: { itemStyle: { borderColor: INK, borderWidth: 1 } } }],
       });
-      chart.on('click', p => { location.href = `/qubit/${encodeURIComponent(backend)}/${d.qubits[p.value[1]]}`; });
+      chart.on('click', p => { location.href = hm.dataset.qubit.replace('{q}', d.qubits[p.value[1]]); });
     });
   }
 
   // ---- level-shift timeline ------------------------------------------------
   const ev = document.getElementById('events');
   if (ev) {
-    const { backend } = ev.dataset;
-    get(`/api/events?backend=${encodeURIComponent(backend)}`).then(rows => {
+    get(ev.dataset.src).then(rows => {
       const chart = mount(ev);
       const pt = e => ({ value: [e.date, e.qubit, e.size_sd, e.param, e.n_sync], symbolRotate: e.size_sd > 0 ? 0 : 180 });
       const mk = (name, color, data) => ({
@@ -60,15 +58,14 @@
         yAxis: { type: 'value', inverse: true, min: 'dataMin', max: 'dataMax', minInterval: 1, ...axis, axisLabel: { color: INK2, formatter: v => 'Q' + v } },
         series: [mk('Device-wide', SYNC, rows.filter(e => e.synchronous).map(pt)), mk('Local', LOCAL, rows.filter(e => !e.synchronous).map(pt))],
       });
-      chart.on('click', p => { location.href = `/qubit/${encodeURIComponent(backend)}/${p.value[1]}`; });
+      chart.on('click', p => { location.href = ev.dataset.qubit.replace('{q}', p.value[1]); });
     });
   }
 
   // ---- qubit detail --------------------------------------------------------
   const cards = document.querySelector('.cards');
   if (cards) {
-    const { backend, qubit } = cards.dataset;
-    get(`/api/qubit/${encodeURIComponent(backend)}/${qubit}`).then(list => {
+    get(cards.dataset.src).then(list => {
       for (const s of list) {
         const el = document.getElementById('series-' + s.param);
         if (!el) continue;

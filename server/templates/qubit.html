@@ -1,9 +1,9 @@
 {% extends "base.html" %}
 {% block title %}Q{{ qubit }} · {{ backend }}{% endblock %}
 {% block content %}
-<p class="crumbs"><a href="/?backend={{ backend }}">{{ backend }}</a> › Qubit {{ qubit }}</p>
+<p class="crumbs"><a href="{{ backend_href }}">{{ backend }}</a> › Qubit {{ qubit }}</p>
 <h1>Qubit {{ qubit }}</h1>
-<div class="cards" data-backend="{{ backend }}" data-qubit="{{ qubit }}">
+<div class="cards" data-src="{{ data_src }}">
 {% for c in cards %}
 <section class="panel">
   <div class="panel-head">

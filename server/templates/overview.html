@@ -21,15 +21,15 @@
   <div class="panel-head">
     <h2>Deviation from each qubit's own median</h2>
     <div class="tabs">
-      {% for (key, label) in params %}
-      <a href="/?backend={{ backend }}&param={{ key }}" {% if key.as_str() == param.as_str() %}class="active"{% endif %}>{{ label }}</a>
+      {% for t in tabs %}
+      <a href="{{ t.href }}" {% if t.active %}class="active"{% endif %}>{{ t.label }}</a>
       {% endfor %}
     </div>
   </div>
   <p class="caption">Red = worse than usual for that qubit, blue = better, in robust standard deviations.
     Vertical bands across many qubits are device-wide events; horizontal streaks are single qubits.
     Click a cell to open the qubit.</p>
-  <div id="heatmap" class="chart tall" data-backend="{{ backend }}" data-param="{{ param }}"></div>
+  <div id="heatmap" class="chart tall" data-src="{{ heatmap_src }}" data-qubit="{{ qubit_pattern }}"></div>
 </section>
 
 <section class="panel">
@@ -40,7 +40,7 @@
     <tbody>
     {% for w in watch %}
     <tr>
-      <td><a href="/qubit/{{ backend }}/{{ w.qubit }}">Q{{ w.qubit }}</a></td>
+      <td><a href="{{ w.href }}">Q{{ w.qubit }}</a></td>
       <td>{{ w.param }}</td>
       <td><span class="chip status-{{ w.status_key }}"><span class="dot"></span>{{ w.status }}</span></td>
       <td class="num">{{ w.deviation }}</td>

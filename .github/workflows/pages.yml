@@ -1,0 +1,65 @@
+# Builds the web app, analyses the synthetic demo data set and publishes the
+# static export on GitHub Pages. Runs on every push to main that touches the
+# app or the analysis, and on demand.
+name: Demo site (GitHub Pages)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "server/**"
+      - "core/**"
+      - "benchmarks/stage1/make_demo_data.py"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build Python bindings (needed by the demo-data generator)
+        run: |
+          pip install maturin numpy
+          maturin build --release -m pybindings/Cargo.toml -o dist
+          pip install dist/*.whl
+
+      - name: Generate synthetic demo data
+        run: python benchmarks/stage1/make_demo_data.py --out demo.csv
+
+      - name: Build app, analyse, export
+        run: |
+          cargo build --release -p emmy-noether-server
+          ./target/release/emmy-noether --db demo.db import demo.csv
+          ./target/release/emmy-noether --db demo.db export --out site \
+            --banner "Demo with synthetic calibration data – no real device"
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

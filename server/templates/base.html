@@ -4,26 +4,26 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}Emmy Noether{% endblock %} · Emmy Noether</title>
-<link rel="stylesheet" href="/static/app.css">
-<script src="/static/echarts.min.js"></script>
-<script src="/static/app.js" defer></script>
+<link rel="stylesheet" href="{{ nav.css }}">
+<script src="{{ nav.echarts_js }}"></script>
+<script src="{{ nav.app_js }}" defer></script>
 </head>
 <body>
+{% if !nav.banner.is_empty() %}<div class="banner">{{ nav.banner }}</div>{% endif %}
 <header class="top">
-  <a class="brand" href="/">Emmy Noether</a>
+  <a class="brand" href="{{ nav.overview_href }}">Emmy Noether</a>
   <nav>
-    <a href="/?backend={{ nav.current }}" {% if nav.active == "overview" %}class="active"{% endif %}>Fleet overview</a>
-    <a href="/events?backend={{ nav.current }}" {% if nav.active == "events" %}class="active"{% endif %}>Level shifts</a>
+    <a href="{{ nav.overview_href }}" {% if nav.active == "overview" %}class="active"{% endif %}>Fleet overview</a>
+    <a href="{{ nav.events_href }}" {% if nav.active == "events" %}class="active"{% endif %}>Level shifts</a>
   </nav>
   {% if nav.backends.len() > 1 %}
-  <form class="backend" method="get" action="/">
-    <label for="backend">Device</label>
-    <select id="backend" name="backend" onchange="this.form.submit()">
+  <label class="backend">Device
+    <select onchange="location.href = this.value">
       {% for b in nav.backends %}
-      <option value="{{ b }}" {% if b.as_str() == nav.current.as_str() %}selected{% endif %}>{{ b }}</option>
+      <option value="{{ b.href }}" {% if b.selected %}selected{% endif %}>{{ b.label }}</option>
       {% endfor %}
     </select>
-  </form>
+  </label>
   {% else if nav.backends.len() == 1 %}
   <span class="backend-name">{{ nav.current }}</span>
   {% endif %}

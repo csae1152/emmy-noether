@@ -6,7 +6,7 @@
   <p class="caption">Each mark is a detected jump in one qubit's calibration. Device-wide: many qubits
     shifted within ±3 days (cryostat, electronics, maintenance). Local: one qubit alone (e.g. a TLS defect).
     Upward triangles are degradations, downward improvements.</p>
-  <div id="events" class="chart tall" data-backend="{{ backend }}"></div>
+  <div id="events" class="chart tall" data-src="{{ events_src }}" data-qubit="{{ qubit_pattern }}"></div>
 </section>
 <section class="panel">
   <h2>All shifts</h2>
@@ -16,7 +16,7 @@
     {% for e in rows %}
     <tr>
       <td>{{ e.date }}</td>
-      <td><a href="/qubit/{{ backend }}/{{ e.qubit }}">Q{{ e.qubit }}</a></td>
+      <td><a href="{{ e.href }}">Q{{ e.qubit }}</a></td>
       <td>{{ e.param }}</td>
       <td><span class="chip {% if e.synchronous %}kind-sync{% else %}kind-local{% endif %}"><span class="dot"></span>{{ e.kind }}</span></td>
       <td class="num {% if e.worse %}worse{% else %}better{% endif %}">{% if e.worse %}▲ worse{% else %}▼ better{% endif %} {{ e.size }}</td>

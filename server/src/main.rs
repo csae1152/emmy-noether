@@ -2,9 +2,12 @@
 //!
 //!     emmy-noether import data/ibm_fez.csv --db noether.db
 //!     emmy-noether serve --db noether.db          # http://localhost:8080
+//!     emmy-noether export --db noether.db --out site   # static site
 
 mod analysis;
 mod db;
+mod export;
+mod views;
 mod web;
 
 use std::path::PathBuf;
@@ -37,6 +40,15 @@ enum Cmd {
         /// Shifts within this many days count as one event
         #[arg(long, default_value_t = 3)]
         sync_window: i64,
+    },
+    /// Write all pages and data as static files (for GitHub Pages and similar hosts).
+    Export {
+        /// Output directory
+        #[arg(long, default_value = "site")]
+        out: PathBuf,
+        /// Notice shown at the top of every page
+        #[arg(long, default_value = "")]
+        banner: String,
     },
     /// Start the web interface.
     Serve {
@@ -73,6 +85,11 @@ async fn main() -> Result<()> {
                 t.elapsed().as_secs_f64(),
                 cli.db.display()
             );
+        }
+        Cmd::Export { out, banner } => {
+            let conn = db::open(&cli.db)?;
+            let n = export::export(&conn, &out, &banner)?;
+            println!("{n} files written to {}", out.display());
         }
         Cmd::Serve { addr } => {
             let conn = db::open(&cli.db)?;

@@ -25,6 +25,17 @@ cd benchmarks/stage1 && python make_demo_data.py --out data/demo.csv && cd ../..
 ./target/release/emmy-noether serve --db demo.db
 ```
 
+Static export (no server needed, e.g. for GitHub Pages):
+
+```bash
+./target/release/emmy-noether --db demo.db export --out site --banner "Demo data"
+cd site && python3 -m http.server 8090      # check locally: http://localhost:8090
+```
+
+The workflow `.github/workflows/pages.yml` does exactly this with the
+synthetic demo data on every push to `main` and publishes the result on
+GitHub Pages.
+
 Importing again replaces the data of the backends in the file. Other backends
 in the same database stay.
 
@@ -69,6 +80,8 @@ pilot partner shows which of them matter.
 |---|---|
 | `src/analysis.rs` | CSV import, daily series, transform, status, event classification |
 | `src/db.rs` | SQLite schema and queries |
-| `src/web.rs` | axum routes, page view models, JSON API, embedded assets |
+| `src/views.rs` | Page view models and links, shared by server and static export |
+| `src/web.rs` | axum routes, JSON API, embedded assets |
+| `src/export.rs` | Static export of all pages and data |
 | `templates/` | askama page templates |
 | `static/` | CSS, chart code, ECharts 5.6 (Apache-2.0, see `echarts.LICENSE`) |
