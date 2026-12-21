@@ -25,10 +25,35 @@ cd benchmarks/stage1 && python make_demo_data.py --out data/demo.csv && cd ../..
 ./target/release/emmy-noether serve --db demo.db
 ```
 
+## Sign-in
+
+`serve` asks for a user name and password before showing anything (default
+user `emmynoether`, password `emmynoether`). Set your own before the app is
+reachable from other machines:
+
+```bash
+export EMMY_NOETHER_USER=lab
+export EMMY_NOETHER_PASSWORD='a long passphrase'
+./target/release/emmy-noether serve --db noether.db --addr 0.0.0.0:8080
+```
+
+(`--user` / `--password` also work, but end up in the shell history;
+`--no-login` turns the sign-in off.) Sessions are random tokens in an
+HttpOnly cookie, kept in memory: they end after 12 hours, on sign-out or when
+the server restarts. Failed attempts are delayed. Without HTTPS the password
+travels in clear text – put a reverse proxy with TLS in front for anything
+beyond a local network.
+
+The static export gets the same sign-in page, but a static site has no
+server, so the check runs in the browser against a SHA-256 of
+`user:password`. That keeps casual visitors out of a demo; it is **not** access
+control – every page and data file can still be fetched directly. Never put
+data that must stay private on a static host.
+
 Static export (no server needed, e.g. for GitHub Pages):
 
 ```bash
-./target/release/emmy-noether --db demo.db export --out site --banner "Demo data"
+./target/release/emmy-noether --db demo.db export --out site --banner "Demo data"   # --no-login: open site
 cd site && python3 -m http.server 8090      # check locally: http://localhost:8090
 ```
 
@@ -118,7 +143,7 @@ same daily series and same change points in all 96 series):
 
 ## Not yet included
 
-Continuous ingestion, alerts, user accounts, PDF reports, forecasts in the UI
+Continuous ingestion, alerts, multiple user accounts and roles, PDF reports, forecasts in the UI
 (see `benchmarks/stage1b_forecast`), uncertainty intervals. These follow once a
 pilot partner shows which of them matter.
 
@@ -126,6 +151,7 @@ pilot partner shows which of them matter.
 
 | File | Content |
 |---|---|
+| `src/auth.rs`, `templates/login.html`, `static/gate.js` | Sign-in: sessions, middleware, sign-in page, static-site gate |
 | `src/profiles.rs`, `profiles/*.toml` | Platform profiles: resolution, limits, transform and direction per quantity |
 | `src/analysis.rs` | CSV import, binned series, transform, status, chance-aware event classification |
 | `src/db.rs` | SQLite schema and queries |

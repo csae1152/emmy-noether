@@ -6,6 +6,7 @@
 //!     emmy-noether export --db noether.db --out site   # static site
 
 mod analysis;
+mod auth;
 mod db;
 mod export;
 mod profiles;
@@ -50,12 +51,29 @@ enum Cmd {
         /// Notice shown at the top of every page
         #[arg(long, default_value = "")]
         banner: String,
+        #[command(flatten)]
+        login: LoginArgs,
     },
     /// Start the web interface.
     Serve {
         #[arg(long, default_value = "127.0.0.1:8080")]
         addr: String,
+        #[command(flatten)]
+        login: LoginArgs,
     },
+}
+
+#[derive(clap::Args)]
+struct LoginArgs {
+    /// User name for the sign-in page
+    #[arg(long, env = "EMMY_NOETHER_USER", default_value = auth::DEFAULT_USER)]
+    user: String,
+    /// Password for the sign-in page (prefer the environment variable)
+    #[arg(long, env = "EMMY_NOETHER_PASSWORD", default_value = auth::DEFAULT_PASSWORD, hide_env_values = true)]
+    password: String,
+    /// No sign-in page
+    #[arg(long)]
+    no_login: bool,
 }
 
 #[tokio::main]
@@ -104,14 +122,28 @@ async fn main() -> Result<()> {
             }
             println!("\nCustom profile: copy server/profiles/*.toml, edit, and pass its path to --profile.");
         }
-        Cmd::Export { out, banner } => {
+        Cmd::Export { out, banner, login } => {
             let conn = db::open(&cli.db)?;
-            let n = export::export(&conn, &out, &banner)?;
+            let gate = (!login.no_login).then(|| auth::static_token(&login.user, &login.password));
+            let n = export::export(&conn, &out, &banner, gate.as_deref())?;
             println!("{n} files written to {}", out.display());
+            if gate.is_some() {
+                println!("sign-in page: user '{}' (client-side check only – a static site is not access-controlled)", login.user);
+            }
         }
-        Cmd::Serve { addr } => {
+        Cmd::Serve { addr, login } => {
             let conn = db::open(&cli.db)?;
-            let app = web::router(conn);
+            let auth = (!login.no_login).then(|| auth::Auth::new(&login.user, &login.password));
+            if let Some(a) = &auth {
+                println!("sign-in required: user '{}'", login.user);
+                if a.uses_defaults() {
+                    println!(
+                        "warning: default password in use – set EMMY_NOETHER_USER / EMMY_NOETHER_PASSWORD before \
+                         serving beyond this machine"
+                    );
+                }
+            }
+            let app = web::router(conn, auth);
             let listener = tokio::net::TcpListener::bind(&addr).await?;
             println!("emmy-noether: http://{addr}  (database {})", cli.db.display());
             axum::serve(listener, app).await?;

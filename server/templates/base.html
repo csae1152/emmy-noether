@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}Emmy Noether{% endblock %} · Emmy Noether</title>
+{% if !nav.gate_js.is_empty() %}<meta name="en-gate" content="{{ nav.gate_token }}">
+<script src="{{ nav.gate_js }}"></script>{% endif %}
 <link rel="stylesheet" href="{{ nav.css }}">
 <script src="{{ nav.echarts_js }}"></script>
 <script src="{{ nav.app_js }}" defer></script>
@@ -27,6 +29,7 @@
   {% else if nav.backends.len() == 1 %}
   <span class="backend-name">{{ nav.current }}</span>
   {% endif %}
+  {% if !nav.logout_href.is_empty() %}<a class="signout{% if nav.backends.is_empty() %} push{% endif %}" href="{{ nav.logout_href }}">Sign out</a>{% endif %}
 </header>
 <main>
 {% block content %}{% endblock %}

@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Sign in · Emmy Noether</title>
+<link rel="stylesheet" href="{{ css }}">
+{% if is_static %}<meta name="en-gate" content="{{ gate_token }}">
+<script src="{{ gate_js }}"></script>{% endif %}
+</head>
+<body class="login-body">
+{% if !banner.is_empty() %}<div class="banner">{{ banner }}</div>{% endif %}
+<div class="login">
+  <section class="login-brand" aria-hidden="true">
+    <div class="login-brand-top">
+      <span class="login-mark">EN</span>
+      <span class="login-name">Emmy Noether</span>
+    </div>
+    <div class="login-brand-mid">
+      <h1>Know when your quantum processor changed – and whether it was the whole device or one qubit.</h1>
+      <img src="{{ emblem }}" alt="" class="login-emblem">
+      <ul class="login-points">
+        <li><span class="dot local"></span>Level shifts in every calibration series</li>
+        <li><span class="dot sync"></span>Device-wide events separated from local defects</li>
+        <li><span class="dot white"></span>Superconducting, ion-trap and neutral-atom profiles</li>
+      </ul>
+    </div>
+    <div class="login-brand-foot">Calibration-history analytics for quantum processors</div>
+  </section>
+
+  <section class="login-panel">
+    <form class="login-card" method="post" action="{% if is_static %}#{% else %}/login{% endif %}" id="login-form" novalidate>
+      <div class="login-card-head">
+        <div class="login-card-brand"><span class="login-mark small">EN</span><span class="login-card-name">Emmy Noether</span></div>
+        <h2>Sign in</h2>
+        <p>Use the account set up for this installation.</p>
+      </div>
+
+      <div class="login-error" id="login-error" role="alert" {% if error.is_empty() %}hidden{% endif %}>{{ error }}</div>
+
+      <label class="field">
+        <span>User name</span>
+        <input name="username" id="username" type="text" autocomplete="username" autocapitalize="none"
+               spellcheck="false" required value="{{ username }}" {% if username.is_empty() %}autofocus{% endif %}>
+      </label>
+
+      <label class="field">
+        <span>Password</span>
+        <span class="pw">
+          <input name="password" id="password" type="password" autocomplete="current-password" required
+                 {% if !username.is_empty() %}autofocus{% endif %}>
+          <button type="button" class="pw-toggle" id="pw-toggle" aria-label="Show password" aria-pressed="false">Show</button>
+        </span>
+      </label>
+
+      <input type="hidden" name="next" value="{{ next }}">
+      <button class="btn-primary" type="submit" id="login-submit">Sign in</button>
+      <p class="login-small">Sessions end after 12 hours or when you sign out.</p>
+    </form>
+  </section>
+</div>
+<script>
+(function () {
+  var pw = document.getElementById('password'), t = document.getElementById('pw-toggle');
+  t.addEventListener('click', function () {
+    var show = pw.type === 'password';
+    pw.type = show ? 'text' : 'password';
+    t.textContent = show ? 'Hide' : 'Show';
+    t.setAttribute('aria-pressed', show);
+    t.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+    pw.focus();
+  });
+  var f = document.getElementById('login-form'), err = document.getElementById('login-error');
+  f.addEventListener('submit', function (e) {
+    if (!f.username.value.trim() || !pw.value) {
+      e.preventDefault();
+      err.textContent = 'Enter user name and password.';
+      err.hidden = false;
+      return;
+    }
+    document.getElementById('login-submit').classList.add('busy');
+  });
+})();
+</script>
+</body>
+</html>

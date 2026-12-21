@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 220" fill="none">
+  <!-- a calibration series with a level shift: values, segment means, detected change point -->
+  <g stroke="rgba(255,255,255,0.08)" stroke-width="1">
+    <line x1="0" y1="40" x2="480" y2="40"/><line x1="0" y1="90" x2="480" y2="90"/>
+    <line x1="0" y1="140" x2="480" y2="140"/><line x1="0" y1="190" x2="480" y2="190"/>
+  </g>
+  <polyline stroke="#6fb0ff" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"
+    points="0,72 14,66 28,75 42,63 56,70 70,61 84,74 98,67 112,59 126,71 140,64 154,76 168,62 182,69 196,58 210,72 224,65 238,70 252,63
+            266,138 280,129 294,146 308,133 322,141 336,127 350,144 364,135 378,128 392,147 406,132 420,140 434,126 448,143 462,134 480,139"/>
+  <line x1="0" y1="67" x2="259" y2="67" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="259" y1="136" x2="480" y2="136" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="259" y1="18" x2="259" y2="204" stroke="#f47230" stroke-width="2" stroke-dasharray="5 5"/>
+  <circle cx="259" cy="18" r="5" fill="#f47230"/>
+</svg>

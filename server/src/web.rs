@@ -8,27 +8,56 @@ use askama::Template;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
+use axum::extract::FromRef;
 use axum::routing::get;
-use axum::{Json, Router};
+use axum::{middleware, Json, Router};
 use rusqlite::Connection;
 use serde::Deserialize;
 
+use crate::auth::{self, Auth};
 use crate::db;
-use crate::views::{self, Links};
+use crate::views::{self, HasNav, Links};
 
 pub type Db = Arc<Mutex<Connection>>;
 
-pub fn router(conn: Connection) -> Router {
-    let state: Db = Arc::new(Mutex::new(conn));
-    Router::new()
+#[derive(Clone)]
+pub struct AppState {
+    db: Db,
+    auth: Auth,
+    login: bool,
+}
+
+impl FromRef<AppState> for Db {
+    fn from_ref(s: &AppState) -> Db {
+        s.db.clone()
+    }
+}
+
+impl FromRef<AppState> for Auth {
+    fn from_ref(s: &AppState) -> Auth {
+        s.auth.clone()
+    }
+}
+
+/// `auth = None` serves without sign-in (tests, or `serve --no-login`).
+pub fn router(conn: Connection, auth: Option<Auth>) -> Router {
+    let login = auth.is_some();
+    let state = AppState { db: Arc::new(Mutex::new(conn)), auth: auth.unwrap_or_else(|| Auth::new("", "")), login };
+    let mut r = Router::new()
         .route("/", get(overview))
         .route("/events", get(events_page))
         .route("/qubit/{backend}/{qubit}", get(qubit_page))
         .route("/api/heatmap", get(api_heatmap))
         .route("/api/events", get(api_events))
         .route("/api/qubit/{backend}/{qubit}", get(api_qubit))
-        .route("/static/{file}", get(static_file))
-        .with_state(state)
+        .route("/static/{file}", get(static_file));
+    if login {
+        r = r
+            .route("/login", get(auth::login_form).post(auth::login_submit))
+            .route("/logout", get(auth::logout))
+            .layer(middleware::from_fn_with_state(state.auth.clone(), auth::require_login));
+    }
+    r.with_state(state)
 }
 
 // ---------------------------------------------------------------------------
@@ -51,7 +80,11 @@ impl IntoResponse for AppError {
 
 type Res<T> = Result<T, AppError>;
 
-fn page<T: Template>(t: T) -> Res<Html<String>> {
+fn page<T: Template + HasNav>(st: &AppState, mut t: T) -> Res<Html<String>> {
+    if st.login {
+        let nav = t.nav_mut();
+        *nav = std::mem::replace(nav, views::Nav::new(L, &[], "", "", "")).with_logout();
+    }
     Ok(Html(t.render()?))
 }
 
@@ -72,27 +105,27 @@ const L: Links = Links::Server;
 // Pages
 // ---------------------------------------------------------------------------
 
-async fn overview(State(db): State<Db>, Query(q): Query<BackendQuery>) -> Res<Html<String>> {
-    let conn = db.lock().unwrap();
+async fn overview(State(st): State<AppState>, Query(q): Query<BackendQuery>) -> Res<Html<String>> {
+    let conn = st.db.lock().unwrap();
     match pick_backend(&conn, q.backend)? {
-        None => page(views::empty(L, "")),
-        Some(b) => page(views::overview(&conn, L, "", &b, q.param.as_deref())?),
+        None => page(&st, views::empty(L, "")),
+        Some(b) => page(&st, views::overview(&conn, L, "", &b, q.param.as_deref())?),
     }
 }
 
-async fn events_page(State(db): State<Db>, Query(q): Query<BackendQuery>) -> Res<Html<String>> {
-    let conn = db.lock().unwrap();
+async fn events_page(State(st): State<AppState>, Query(q): Query<BackendQuery>) -> Res<Html<String>> {
+    let conn = st.db.lock().unwrap();
     match pick_backend(&conn, q.backend)? {
-        None => page(views::empty(L, "")),
-        Some(b) => page(views::events(&conn, L, "", &b)?),
+        None => page(&st, views::empty(L, "")),
+        Some(b) => page(&st, views::events(&conn, L, "", &b)?),
     }
 }
 
-async fn qubit_page(State(db): State<Db>, Path((backend, qubit)): Path<(String, i64)>) -> Res<Response> {
-    let conn = db.lock().unwrap();
+async fn qubit_page(State(st): State<AppState>, Path((backend, qubit)): Path<(String, i64)>) -> Res<Response> {
+    let conn = st.db.lock().unwrap();
     match views::qubit(&conn, L, "", &backend, qubit)? {
         None => Ok((StatusCode::NOT_FOUND, "no such qubit").into_response()),
-        Some(p) => Ok(page(p)?.into_response()),
+        Some(p) => Ok(page(&st, p)?.into_response()),
     }
 }
 
@@ -122,7 +155,9 @@ async fn api_qubit(State(db): State<Db>, Path((backend, qubit)): Path<(String, i
 // ---------------------------------------------------------------------------
 
 /// Assets compiled into the binary: (file name, content, MIME type).
-pub const ASSETS: [(&str, &[u8], &str); 3] = [
+pub const ASSETS: [(&str, &[u8], &str); 5] = [
+    ("gate.js", include_bytes!("../static/gate.js"), "text/javascript"),
+    ("emblem.svg", include_bytes!("../static/emblem.svg"), "image/svg+xml"),
     ("echarts.min.js", include_bytes!("../static/echarts.min.js"), "text/javascript"),
     ("app.js", include_bytes!("../static/app.js"), "text/javascript"),
     ("app.css", include_bytes!("../static/app.css"), "text/css"),
@@ -183,7 +218,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn pages_and_api_respond() {
-        let app = router(demo_db());
+        let app = router(demo_db(), None);
         let (s, body) = get(app.clone(), "/").await;
         assert_eq!(s, StatusCode::OK);
         assert!(body.contains("test_dev") && body.contains("Watch list"));
@@ -204,9 +239,82 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn sign_in_flow() {
+        let app = router(demo_db(), Some(Auth::new("emmynoether", "emmynoether")));
+        let send = |req: Request<Body>| {
+            let app = app.clone();
+            async move {
+                let res = app.oneshot(req).await.unwrap();
+                let status = res.status();
+                let headers = res.headers().clone();
+                let body = res.into_body().collect().await.unwrap().to_bytes();
+                (status, headers, String::from_utf8_lossy(&body).into_owned())
+            }
+        };
+        let get_req = |uri: &str, cookie: &str| {
+            let mut b = Request::builder().uri(uri);
+            if !cookie.is_empty() {
+                b = b.header(header::COOKIE, cookie);
+            }
+            b.body(Body::empty()).unwrap()
+        };
+        let post = |body: &str| {
+            Request::builder()
+                .method("POST")
+                .uri("/login")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(body.to_string()))
+                .unwrap()
+        };
+
+        // not signed in: pages redirect to the sign-in page, the API refuses, assets load
+        let (s, h, _) = send(get_req("/qubit/test_dev/3", "")).await;
+        assert_eq!(s, StatusCode::SEE_OTHER);
+        assert_eq!(h[header::LOCATION], "/login?next=/qubit/test_dev/3");
+        let (s, _, _) = send(get_req("/api/events?backend=test_dev", "")).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        let (s, _, _) = send(get_req("/static/app.css", "")).await;
+        assert_eq!(s, StatusCode::OK);
+        let (s, _, body) = send(get_req("/login?next=/events", "")).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(body.contains("Sign in") && body.contains("value=\"/events\""));
+
+        // wrong password
+        let (s, h, body) = send(post("username=emmynoether&password=wrong&next=%2Fevents")).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        assert!(h.get(header::SET_COOKIE).is_none());
+        assert!(body.contains("Wrong user name or password"));
+
+        // correct: cookie + redirect to the page asked for; open redirects are refused
+        let (s, h, _) = send(post("username=emmynoether&password=emmynoether&next=%2F%2Fevil.example")).await;
+        assert_eq!(s, StatusCode::SEE_OTHER);
+        assert_eq!(h[header::LOCATION], "/");
+        let (s, h, _) = send(post("username=emmynoether&password=emmynoether&next=%2Fevents")).await;
+        assert_eq!(s, StatusCode::SEE_OTHER);
+        assert_eq!(h[header::LOCATION], "/events");
+        let set = h[header::SET_COOKIE].to_str().unwrap().to_string();
+        assert!(set.contains("HttpOnly") && set.contains("SameSite=Lax"));
+        let cookie = set.split(';').next().unwrap().to_string();
+
+        let (s, _, body) = send(get_req("/events", &cookie)).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(body.contains("Sign out"));
+        let (s, _, _) = send(get_req("/api/events?backend=test_dev", &cookie)).await;
+        assert_eq!(s, StatusCode::OK);
+
+        // sign out ends the session
+        let (s, _, _) = send(get_req("/logout", &cookie)).await;
+        assert_eq!(s, StatusCode::SEE_OTHER);
+        let (s, _, _) = send(get_req("/events", &cookie)).await;
+        assert_eq!(s, StatusCode::SEE_OTHER);
+        let (s, _, _) = send(get_req("/", "en_session=forged")).await;
+        assert_eq!(s, StatusCode::SEE_OTHER);
+    }
+
+    #[tokio::test]
     async fn empty_database_shows_import_hint() {
         let dir = tempfile::tempdir().unwrap();
-        let app = router(crate::db::open(&dir.path().join("empty.db")).unwrap());
+        let app = router(crate::db::open(&dir.path().join("empty.db")).unwrap(), None);
         let (s, body) = get(app, "/").await;
         assert_eq!(s, StatusCode::OK);
         assert!(body.contains("emmy-noether import"));

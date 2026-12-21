@@ -103,6 +103,11 @@ pub struct Nav {
     pub app_js: String,
     /// Optional notice shown above every page (e.g. "demo with synthetic data").
     pub banner: String,
+    /// Sign-out link; empty when sign-in is off.
+    pub logout_href: String,
+    /// Static export with a sign-in gate: script and expected token.
+    pub gate_js: String,
+    pub gate_token: String,
 }
 
 impl Nav {
@@ -120,6 +125,65 @@ impl Nav {
             echarts_js: links.asset("echarts.min.js"),
             app_js: links.asset("app.js"),
             banner: banner.to_string(),
+            logout_href: String::new(),
+            gate_js: String::new(),
+            gate_token: String::new(),
+        }
+    }
+
+    /// Server with sign-in: show the sign-out link.
+    pub fn with_logout(mut self) -> Nav {
+        self.logout_href = "/logout".into();
+        self
+    }
+
+    /// Static export with the client-side gate.
+    pub fn with_gate(mut self, token: &str) -> Nav {
+        self.gate_js = Links::Static.asset("gate.js");
+        self.gate_token = token.into();
+        self.logout_href = "login.html?signout".into();
+        self
+    }
+}
+
+/// Pages that carry the navigation bar.
+pub trait HasNav {
+    fn nav_mut(&mut self) -> &mut Nav;
+}
+
+macro_rules! has_nav {
+    ($($t:ty),*) => { $(impl HasNav for $t { fn nav_mut(&mut self) -> &mut Nav { &mut self.nav } })* };
+}
+has_nav!(OverviewPage, EventsPage, QubitPage, EmptyPage);
+
+/// Stand-alone sign-in page. In server mode the form posts to `/login`; in
+/// the static export `gate.js` checks the input in the browser.
+#[derive(Template)]
+#[template(path = "login.html")]
+pub struct LoginPage {
+    pub css: String,
+    pub emblem: String,
+    pub gate_js: String,
+    pub banner: String,
+    pub next: String,
+    pub error: String,
+    pub username: String,
+    pub is_static: bool,
+    pub gate_token: String,
+}
+
+impl LoginPage {
+    pub fn new(links: Links, banner: &str, next: &str, error: &str, username: &str, gate_token: &str) -> LoginPage {
+        LoginPage {
+            css: links.asset("app.css"),
+            emblem: links.asset("emblem.svg"),
+            gate_js: if links == Links::Static { links.asset("gate.js") } else { String::new() },
+            banner: banner.into(),
+            next: next.into(),
+            error: error.into(),
+            username: username.into(),
+            is_static: links == Links::Static,
+            gate_token: gate_token.into(),
         }
     }
 }
