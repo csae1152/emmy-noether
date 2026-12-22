@@ -25,6 +25,12 @@ cd benchmarks/stage1 && python make_demo_data.py --out data/demo.csv && cd ../..
 ./target/release/emmy-noether serve --db demo.db
 ```
 
+## Browser
+
+`serve` opens the page in the default browser. `--no-browser` turns that off;
+it is also skipped when the server is started from a script or service, over
+SSH, or on a Linux machine without a display.
+
 ## Sign-in
 
 `serve` asks for a user name and password before showing anything (default
@@ -152,6 +158,7 @@ pilot partner shows which of them matter.
 | File | Content |
 |---|---|
 | `src/auth.rs`, `templates/login.html`, `static/gate.js` | Sign-in: sessions, middleware, sign-in page, static-site gate |
+| `src/browser.rs` | Opens the default browser on `serve` |
 | `src/profiles.rs`, `profiles/*.toml` | Platform profiles: resolution, limits, transform and direction per quantity |
 | `src/analysis.rs` | CSV import, binned series, transform, status, chance-aware event classification |
 | `src/db.rs` | SQLite schema and queries |

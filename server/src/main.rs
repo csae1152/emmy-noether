@@ -7,6 +7,7 @@
 
 mod analysis;
 mod auth;
+mod browser;
 mod db;
 mod export;
 mod profiles;
@@ -15,7 +16,7 @@ mod web;
 
 use std::path::PathBuf;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
@@ -54,10 +55,13 @@ enum Cmd {
         #[command(flatten)]
         login: LoginArgs,
     },
-    /// Start the web interface.
+    /// Start the web interface and open it in the default browser.
     Serve {
         #[arg(long, default_value = "127.0.0.1:8080")]
         addr: String,
+        /// Do not open the browser
+        #[arg(long)]
+        no_browser: bool,
         #[command(flatten)]
         login: LoginArgs,
     },
@@ -131,7 +135,7 @@ async fn main() -> Result<()> {
                 println!("sign-in page: user '{}' (client-side check only – a static site is not access-controlled)", login.user);
             }
         }
-        Cmd::Serve { addr, login } => {
+        Cmd::Serve { addr, no_browser, login } => {
             let conn = db::open(&cli.db)?;
             let auth = (!login.no_login).then(|| auth::Auth::new(&login.user, &login.password));
             if let Some(a) = &auth {
@@ -144,8 +148,15 @@ async fn main() -> Result<()> {
                 }
             }
             let app = web::router(conn, auth);
-            let listener = tokio::net::TcpListener::bind(&addr).await?;
-            println!("emmy-noether: http://{addr}  (database {})", cli.db.display());
+            let listener = tokio::net::TcpListener::bind(&addr)
+                .await
+                .with_context(|| format!("cannot listen on {addr} (is the server already running? try another --addr)"))?;
+            let url = browser::visit_url(listener.local_addr()?);
+            println!("emmy-noether: {url}  (database {})", cli.db.display());
+            // the socket already accepts connections, so the page cannot load too early
+            if !no_browser && browser::should_open() {
+                browser::open(url);
+            }
             axum::serve(listener, app).await?;
         }
     }
