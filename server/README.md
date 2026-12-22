@@ -1,11 +1,34 @@
-# emmy-noether – calibration-history web app (v0.2, demo)
+# emmy-noether – calibration-history web app (v0.3, demo)
 
 Reads the calibration history of a quantum processor, finds level shifts,
 separates device-wide events from local qubit anomalies, and shows the fleet
 in a browser. One binary, all assets compiled in, runs without internet
 access – the calibration data never leave the machine.
 
+## Install
+
+Ready-to-run programs for Linux, Windows and macOS are attached to the
+[releases](https://github.com/csae1152/emmy-noether/releases): download,
+extract, double-click `emmy-noether` (Linux: `./emmy-noether`). Nothing else
+has to be installed. The programs are not signed yet, so Windows and macOS warn
+about an unknown developer on the first start; `README.txt` in the archive
+says how to continue.
+
+With Docker:
+
+```bash
+docker run -d --name emmy-noether -p 127.0.0.1:8080:8080 -v emmy-noether:/data \
+  -e EMMY_NOETHER_USER=lab -e EMMY_NOETHER_PASSWORD='a long passphrase' \
+  ghcr.io/csae1152/emmy-noether
+```
+
+Then open <http://127.0.0.1:8080>. The database lives in the volume
+`emmy-noether`. `-p 8080:8080` would make the app reachable from other
+machines: set your own password first and put HTTPS in front.
+
 ## Run
+
+From source:
 
 ```bash
 cargo build --release -p emmy-noether-server
@@ -194,3 +217,16 @@ pilot partner shows which of them matter.
 | `src/export.rs` | Static export of all pages and data |
 | `templates/` | askama page templates |
 | `static/` | CSS, chart code, ECharts 5.6 (Apache-2.0, see `echarts.LICENSE`) |
+
+## Releasing
+
+1. Raise `version` in `server/Cargo.toml`, run `cargo build` (updates
+   `Cargo.lock`), commit and push.
+2. `git tag v1.2.3 && git push origin v1.2.3`
+3. `.github/workflows/release.yml` tests, builds for five systems, starts every
+   packaged program once (`packaging/smoke_test.sh`), pushes the Docker image
+   and creates a **draft** release.
+4. Check the draft on GitHub and press *Publish release*.
+
+Starting the workflow by hand (*Actions → Release → Run workflow*) builds and
+tests without publishing anything.

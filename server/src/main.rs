@@ -17,6 +17,7 @@ mod profiles;
 mod views;
 mod web;
 
+use std::io::ErrorKind;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
@@ -120,6 +121,22 @@ fn db_path(arg: Option<PathBuf>) -> Result<PathBuf> {
     Ok(p)
 }
 
+/// Ctrl+C or, on Unix, SIGTERM (`docker stop`, systemd). A program that runs
+/// as process 1 of a container has to handle both itself.
+async fn stop_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = term.recv() => return,
+                _ = tokio::signal::ctrl_c() => return,
+            }
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}
+
 async fn run(cli: Cli, launched: bool) -> Result<()> {
     // `serve` with its defaults, including those from the environment
     let cmd = match cli.cmd {
@@ -203,7 +220,7 @@ async fn run(cli: Cli, launched: bool) -> Result<()> {
             let app = web::router(conn, auth);
             let listener = match tokio::net::TcpListener::bind(&addr).await {
                 // port taken by another program: any free one will do after a double click
-                Err(e) if launched && e.kind() == std::io::ErrorKind::AddrInUse => {
+                Err(e) if launched && matches!(e.kind(), ErrorKind::AddrInUse | ErrorKind::PermissionDenied) => {
                     tokio::net::TcpListener::bind("127.0.0.1:0").await?
                 }
                 other => other.with_context(|| {
@@ -219,7 +236,11 @@ async fn run(cli: Cli, launched: bool) -> Result<()> {
             if !no_browser && browser::should_open(launched) {
                 browser::open(url);
             }
-            axum::serve(listener, app).await?;
+            // dropping the server on a signal is safe: SQLite commits are atomic
+            tokio::select! {
+                r = axum::serve(listener, app) => r?,
+                _ = stop_signal() => println!("stopped"),
+            }
         }
     }
     Ok(())
