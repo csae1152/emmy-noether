@@ -120,12 +120,12 @@ jobs:
       - name: Build and test
         run: |
           docker build -f packaging/Dockerfile -t emmy-noether:test .
-          docker run -d --name t -p 127.0.0.1:8080:8080 -v en-data:/data emmy-noether:test
+          docker run -d --name en-test -p 127.0.0.1:8080:8080 -v en-data:/data emmy-noether:test
           sleep 3
-          docker logs t
+          docker logs en-test
           curl -fsS http://127.0.0.1:8080/health
-          time docker stop t
-          test "$(docker inspect -f '{{.State.ExitCode}}' t)" = 0
+          time docker stop en-test
+          test "$(docker inspect -f '{{.State.ExitCode}}' en-test)" = 0
       - name: Push image
         if: github.ref_type == 'tag'
         env:
