@@ -126,6 +126,16 @@ fn one() -> f64 {
 }
 
 impl ParamSpec {
+    /// Unit expected in the CSV, before `scale` converts to the display unit.
+    pub fn csv_unit(&self) -> &str {
+        match self.unit.as_str() {
+            "" => "fraction, 0 to 1",
+            "µs" | "ms" if self.scale != 1.0 => "seconds",
+            "GHz" | "MHz" | "kHz" if self.scale != 1.0 => "Hz",
+            u => u,
+        }
+    }
+
     /// Spec for a quantity the profile does not know: shown as it is.
     pub fn unknown(name: &str) -> ParamSpec {
         ParamSpec {
@@ -232,6 +242,24 @@ impl Profile {
         })
     }
 
+    /// A built-in profile by name, never a file (for names that come from a web form).
+    pub fn builtin(name: &str) -> Option<Profile> {
+        let (_, text) = BUILTIN.iter().find(|(n, _)| *n == name)?;
+        Some(Profile::from_toml(text).expect("built-in profiles are valid"))
+    }
+
+    /// The built-in profile that knows most of the given quantities; on a tie
+    /// the first one, i.e. superconducting.
+    pub fn detect<'a>(params: impl IntoIterator<Item = &'a str>) -> Profile {
+        let params: std::collections::HashSet<&str> = params.into_iter().collect();
+        BUILTIN
+            .iter()
+            .filter_map(|(n, _)| Profile::builtin(n))
+            .rev() // max_by_key returns the last maximum
+            .max_by_key(|p| params.iter().filter(|q| p.spec(q).is_some()).count())
+            .unwrap()
+    }
+
     /// A built-in name ("superconducting", "trapped-ion", "neutral-atom") or a path to a TOML file.
     pub fn load(name_or_path: &str) -> Result<Profile> {
         if let Some((_, text)) = BUILTIN.iter().find(|(n, _)| *n == name_or_path) {
@@ -252,6 +280,26 @@ impl Profile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_platform_from_quantities() {
+        assert_eq!(Profile::detect(["t1", "t2", "readout_error"]).name, "superconducting");
+        assert_eq!(Profile::detect(["single_qubit_fidelity", "t2"]).name, "trapped-ion");
+        assert_eq!(Profile::detect(["atom_loss", "readout_fidelity"]).name, "neutral-atom");
+        assert_eq!(Profile::detect(["t2"]).name, "superconducting");
+        assert_eq!(Profile::detect(["something"]).name, "superconducting");
+        assert!(Profile::builtin("/etc/passwd").is_none());
+    }
+
+    #[test]
+    fn csv_units() {
+        let unit = |p: &str, q: &str| Profile::builtin(p).unwrap().spec(q).unwrap().csv_unit().to_string();
+        assert_eq!(unit("superconducting", "t1"), "seconds");
+        assert_eq!(unit("superconducting", "frequency"), "Hz");
+        assert_eq!(unit("trapped-ion", "t2"), "seconds");
+        assert_eq!(unit("trapped-ion", "heating_rate"), "quanta/s");
+        assert_eq!(unit("trapped-ion", "single_qubit_fidelity"), "fraction, 0 to 1");
+    }
 
     #[test]
     fn builtins_parse() {

@@ -2,9 +2,11 @@
 {% block content %}
 <section class="empty">
   <h1>No data yet</h1>
-  <p>Import a calibration history first:</p>
-  <pre>emmy-noether import data/ibm_fez.csv --db noether.db</pre>
-  <p>The CSV needs the columns <code>backend, calibrated_at, qubit, param, value</code>
-  (the format of <code>benchmarks/stage1/fetch_ibm_history.py</code>).</p>
+  {% if !nav.import_href.is_empty() %}
+  <p>Upload a calibration history as a CSV file to see level shifts and the state of every qubit.</p>
+  <p><a class="btn-primary" href="{{ nav.import_href }}">Import data</a></p>
+  {% else %}
+  <p>This site was exported from an empty database.</p>
+  {% endif %}
 </section>
 {% endblock %}

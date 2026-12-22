@@ -9,27 +9,52 @@ access – the calibration data never leave the machine.
 
 ```bash
 cargo build --release -p emmy-noether-server
-
-# analyse a calibration CSV (format of benchmarks/stage1/fetch_ibm_history.py)
-./target/release/emmy-noether import benchmarks/stage1/data/ibm_fez.csv --db noether.db
-
-# start the web interface, then open http://localhost:8080
-./target/release/emmy-noether serve --db noether.db
+./target/release/emmy-noether
 ```
 
-Try it without IBM data:
+Started without a command (a double click works too), the program opens the
+web interface in the default browser. Data come in through **Import data**:
+choose a CSV file and, if needed, the platform. If the program is already
+running, a second start only opens the browser; if port 8080 is taken by
+another program, a free port is used.
+
+The CSV needs the columns `backend, calibrated_at, qubit, param, value` (the
+format of `benchmarks/stage1/fetch_ibm_history.py`). Column order and
+additional columns do not matter; comma, semicolon and tab work as separators,
+and with semicolon or tab a decimal comma is fine too. The import page lists
+the quantities and units of each platform. An import replaces the earlier data
+of the devices in the file. Uploads are limited to 256 MB; larger files go
+through the command line.
+
+The database is `noether.db` in the user's data folder:
+
+| System | Folder |
+|---|---|
+| Linux | `~/.local/share/emmy-noether` (or `$XDG_DATA_HOME/emmy-noether`) |
+| Windows | `%LOCALAPPDATA%\Emmy Noether` |
+| macOS | `~/Library/Application Support/Emmy Noether` |
+
+`--db FILE` selects another database, for every command.
+
+### Command line
 
 ```bash
-cd benchmarks/stage1 && python make_demo_data.py --out data/demo.csv && cd ../..
-./target/release/emmy-noether import benchmarks/stage1/data/demo.csv --db demo.db
-./target/release/emmy-noether serve --db demo.db
+./target/release/emmy-noether import benchmarks/stage1/data/ibm_fez.csv --db noether.db
+./target/release/emmy-noether serve --db noether.db      # --addr, --no-browser, ...
 ```
 
-## Browser
+`serve` also opens the browser, except with `--no-browser`, from a script or
+service, over SSH, or on a Linux machine without a display.
 
-`serve` opens the page in the default browser. `--no-browser` turns that off;
-it is also skipped when the server is started from a script or service, over
-SSH, or on a Linux machine without a display.
+Synthetic demo data (needs the Python environment of
+`benchmarks/stage1/README.md`):
+
+```bash
+source ~/venvs/noether/bin/activate
+python benchmarks/stage1/make_demo_data.py --out demo.csv
+./target/release/emmy-noether import demo.csv --db demo.db
+./target/release/emmy-noether serve --db demo.db
+```
 
 ## Sign-in
 
@@ -158,9 +183,11 @@ pilot partner shows which of them matter.
 | File | Content |
 |---|---|
 | `src/auth.rs`, `templates/login.html`, `static/gate.js` | Sign-in: sessions, middleware, sign-in page, static-site gate |
+| `src/import.rs`, `templates/import.html` | CSV reading and import, shared by command line and upload page |
+| `src/launch.rs` | Start without a command: database folder, detection of a running instance |
 | `src/browser.rs` | Opens the default browser on `serve` |
 | `src/profiles.rs`, `profiles/*.toml` | Platform profiles: resolution, limits, transform and direction per quantity |
-| `src/analysis.rs` | CSV import, binned series, transform, status, chance-aware event classification |
+| `src/analysis.rs` | Binned series, transform, status, chance-aware event classification |
 | `src/db.rs` | SQLite schema and queries |
 | `src/views.rs` | Page view models and links, shared by server and static export |
 | `src/web.rs` | axum routes, JSON API, embedded assets |

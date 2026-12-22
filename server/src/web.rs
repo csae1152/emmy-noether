@@ -5,8 +5,8 @@
 use std::sync::{Arc, Mutex};
 
 use askama::Template;
-use axum::extract::{Path, Query, State};
-use axum::http::{header, StatusCode};
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::extract::FromRef;
 use axum::routing::get;
@@ -15,7 +15,11 @@ use rusqlite::Connection;
 use serde::Deserialize;
 
 use crate::auth::{self, Auth};
+use crate::analysis::Settings;
 use crate::db;
+use crate::import;
+use crate::launch;
+use crate::profiles::Profile;
 use crate::views::{self, HasNav, Links};
 
 pub type Db = Arc<Mutex<Connection>>;
@@ -39,6 +43,9 @@ impl FromRef<AppState> for Auth {
     }
 }
 
+/// Largest CSV accepted by the upload page.
+const MAX_UPLOAD: usize = 256 * 1024 * 1024;
+
 /// `auth = None` serves without sign-in (tests, or `serve --no-login`).
 pub fn router(conn: Connection, auth: Option<Auth>) -> Router {
     let login = auth.is_some();
@@ -47,6 +54,8 @@ pub fn router(conn: Connection, auth: Option<Auth>) -> Router {
         .route("/", get(overview))
         .route("/events", get(events_page))
         .route("/qubit/{backend}/{qubit}", get(qubit_page))
+        .route("/import", get(import_page).post(import_upload).layer(DefaultBodyLimit::max(MAX_UPLOAD)))
+        .route("/health", get(|| async { launch::HEALTH }))
         .route("/api/heatmap", get(api_heatmap))
         .route("/api/events", get(api_events))
         .route("/api/qubit/{backend}/{qubit}", get(api_qubit))
@@ -127,6 +136,85 @@ async fn qubit_page(State(st): State<AppState>, Path((backend, qubit)): Path<(St
         None => Ok((StatusCode::NOT_FOUND, "no such qubit").into_response()),
         Some(p) => Ok(page(&st, p)?.into_response()),
     }
+}
+
+async fn import_page(State(st): State<AppState>) -> Res<Html<String>> {
+    let conn = st.db.lock().unwrap();
+    page(&st, views::import(&conn, "auto", "", None)?)
+}
+
+/// Uploads change data, so a form on another web site must not trigger one
+/// (without sign-in there is no cookie that would prevent it).
+fn from_other_site(h: &HeaderMap) -> bool {
+    let get = |k: &str| h.get(k).and_then(|v| v.to_str().ok());
+    match (get("sec-fetch-site"), get("origin")) {
+        (Some(site), _) => !matches!(site, "same-origin" | "none"),
+        (None, Some(origin)) => origin.split_once("://").map(|(_, host)| host) != get("host"),
+        (None, None) => false,
+    }
+}
+
+async fn import_upload(State(st): State<AppState>, headers: HeaderMap, mut form: Multipart) -> Res<Response> {
+    if from_other_site(&headers) {
+        return Ok((StatusCode::FORBIDDEN, "upload refused: the request came from another web site").into_response());
+    }
+    let (mut file, mut data, mut choice) = (String::new(), None, "auto".to_string());
+    let mut failed = None;
+    loop {
+        match form.next_field().await {
+            Ok(None) => break,
+            Err(e) => {
+                failed = Some(e);
+                break;
+            }
+            Ok(Some(f)) => match f.name() {
+                Some("file") => {
+                    file = f.file_name().unwrap_or("upload.csv").to_string();
+                    match f.bytes().await {
+                        Ok(b) => data = Some(b),
+                        Err(e) => {
+                            failed = Some(e);
+                            break;
+                        }
+                    }
+                }
+                Some("profile") => choice = f.text().await.unwrap_or_default(),
+                _ => {}
+            },
+        }
+    }
+    let error = match (&failed, &data) {
+        (Some(e), _) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            Some((e.status(), format!("The file is larger than {} MB. Use the command 'emmy-noether import' instead.", MAX_UPLOAD >> 20)))
+        }
+        (Some(e), _) => Some((StatusCode::BAD_REQUEST, format!("The upload was interrupted: {e}"))),
+        (None, Some(d)) if !d.is_empty() => None,
+        _ => Some((StatusCode::BAD_REQUEST, "Choose a CSV file with data.".into())),
+    };
+    if let Some((status, msg)) = error {
+        let conn = st.db.lock().unwrap();
+        return Ok((status, page(&st, views::import(&conn, &choice, &msg, None)?)?).into_response());
+    }
+
+    let (db, name, wanted) = (st.db.clone(), file.clone(), choice.clone());
+    let result = tokio::task::spawn_blocking(move || {
+        let records = import::parse_csv(&data.unwrap_or_default())?;
+        let profile = match wanted.as_str() {
+            "auto" => Profile::detect(records.iter().map(|r| r.param.as_str())),
+            // only built-in names: a form must not be able to read files of the server
+            name => Profile::builtin(name).ok_or_else(|| anyhow::anyhow!("unknown platform '{name}'"))?,
+        };
+        import::run(&db, &name, &records, &profile, &Settings::default())
+    })
+    .await?;
+    let conn = st.db.lock().unwrap();
+    Ok(match result {
+        Ok(s) => page(&st, views::import(&conn, "auto", "", Some((file, s)))?)?.into_response(),
+        Err(e) => {
+            let msg = format!("{file} was not imported: {e:#}");
+            (StatusCode::BAD_REQUEST, page(&st, views::import(&conn, &choice, &msg, None)?)?).into_response()
+        }
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -239,6 +327,57 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn upload_imports_and_reports_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = router(crate::db::open(&dir.path().join("up.db")).unwrap(), None);
+        let upload = |csv: String, profile: &str, site: &str| {
+            let app = app.clone();
+            let body = format!(
+                "--XX\r\nContent-Disposition: form-data; name=\"file\"; filename=\"<b>lab.csv\"\r\n\r\n{csv}\r\n\
+                 --XX\r\nContent-Disposition: form-data; name=\"profile\"\r\n\r\n{profile}\r\n--XX--\r\n"
+            );
+            let req = Request::builder()
+                .method("POST")
+                .uri("/import")
+                .header(header::CONTENT_TYPE, "multipart/form-data; boundary=XX")
+                .header("sec-fetch-site", site)
+                .body(Body::from(body))
+                .unwrap();
+            async move {
+                let res = app.oneshot(req).await.unwrap();
+                let status = res.status();
+                let body = res.into_body().collect().await.unwrap().to_bytes();
+                (status, String::from_utf8_lossy(&body).into_owned())
+            }
+        };
+        let mut csv = "backend;calibrated_at;qubit;param;value\n".to_string();
+        for d in 1..=28 {
+            for h in ["06", "18"] {
+                csv += &format!("ion_lab;2026-01-{d:02}T{h}:00:00Z;0;single_qubit_fidelity;0,99{}\n", d % 7 + 1);
+            }
+        }
+        let (s, _) = upload(csv.clone(), "auto", "cross-site").await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let (s, body) = upload(csv.clone(), "/etc/passwd", "same-origin").await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        assert!(body.contains("unknown platform"));
+        let (s, body) = upload("a,b\n1,2\n".into(), "auto", "same-origin").await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        assert!(body.contains("missing column(s)") && !body.contains("<b>lab"));
+        let (_, body) = get(app.clone(), "/").await;
+        assert!(body.contains("No data yet") && body.contains("href=\"/import\""));
+
+        let (s, body) = upload(csv.clone(), "auto", "same-origin").await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert!(body.contains("Import finished") && body.contains("trapped-ion") && body.contains("Open ion_lab"));
+        assert!(!body.contains("Earlier data replaced"));
+        let (_, body) = upload(csv, "trapped-ion", "same-origin").await;
+        assert!(body.contains("Earlier data replaced: ion_lab"));
+        let (_, body) = get(app.clone(), "/").await;
+        assert!(body.contains("ion_lab"));
+    }
+
+    #[tokio::test]
     async fn sign_in_flow() {
         let app = router(demo_db(), Some(Auth::new("emmynoether", "emmynoether")));
         let send = |req: Request<Body>| {
@@ -273,6 +412,10 @@ pub(crate) mod tests {
         assert_eq!(h[header::LOCATION], "/login?next=/qubit/test_dev/3");
         let (s, _, _) = send(get_req("/api/events?backend=test_dev", "")).await;
         assert_eq!(s, StatusCode::UNAUTHORIZED);
+        let (s, _, _) = send(get_req("/import", "")).await;
+        assert_eq!(s, StatusCode::SEE_OTHER);
+        let (s, _, body) = send(get_req("/health", "")).await;
+        assert_eq!((s, body.as_str()), (StatusCode::OK, launch::HEALTH));
         let (s, _, _) = send(get_req("/static/app.css", "")).await;
         assert_eq!(s, StatusCode::OK);
         let (s, _, body) = send(get_req("/login?next=/events", "")).await;
@@ -317,6 +460,6 @@ pub(crate) mod tests {
         let app = router(crate::db::open(&dir.path().join("empty.db")).unwrap(), None);
         let (s, body) = get(app, "/").await;
         assert_eq!(s, StatusCode::OK);
-        assert!(body.contains("emmy-noether import"));
+        assert!(body.contains("No data yet") && body.contains("href=\"/import\""));
     }
 }

@@ -9,11 +9,10 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use anyhow::{Context, Result};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use emmy_noether_core::estimate_hurst_dfa;
 use emmy_noether_core::level_shift::{detect_level_shifts, detect_level_shifts_refined, mad_sigma, median};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::profiles::{Direction, ParamSpec, Profile, Transform};
 
@@ -35,26 +34,13 @@ impl Default for Settings {
 }
 
 /// One row of the input CSV (format of `fetch_ibm_history.py`).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct Record {
     pub backend: String,
     pub calibrated_at: String,
     pub qubit: i64,
     pub param: String,
     pub value: f64,
-}
-
-pub fn read_csv(path: &std::path::Path) -> Result<Vec<Record>> {
-    let mut rdr = csv::Reader::from_path(path).with_context(|| format!("cannot open {}", path.display()))?;
-    let mut out = Vec::new();
-    for (i, rec) in rdr.deserialize::<Record>().enumerate() {
-        match rec {
-            Ok(r) if r.value.is_finite() => out.push(r),
-            Ok(_) => {}
-            Err(e) => anyhow::bail!("line {}: {e}", i + 2),
-        }
-    }
-    Ok(out)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

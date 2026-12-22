@@ -116,3 +116,15 @@ td.neutral { color: var(--ink); }
   .login-brand { display: none; }
   .login-card-name { display: inline; }
 }
+
+/* ---- import page ---- */
+a.btn-primary { display: inline-block; width: auto; }
+a.btn-primary:hover { text-decoration: none; }
+.import-links { display: flex; flex-wrap: wrap; gap: 8px; }
+.import-done { border-left: 4px solid var(--accent); }
+#import-form { max-width: 460px; }
+.field select { font: inherit; font-weight: 400; font-size: 15px; width: 100%; padding: 10px 12px; border: 1px solid #d4d4cf; border-radius: 8px; background: #fff; color: var(--ink); }
+.field select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(37,125,224,0.18); }
+.panel pre { background: var(--page); padding: 10px 12px; border-radius: 6px; overflow-x: auto; }
+.panel details { margin: 8px 0; }
+.panel summary { cursor: pointer; padding: 4px 0; }

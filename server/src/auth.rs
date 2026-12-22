@@ -101,7 +101,7 @@ fn safe_next(next: Option<&str>) -> String {
 /// Middleware: everything except the sign-in page and the assets needs a session.
 pub async fn require_login(State(auth): State<Auth>, req: Request, next: Next) -> Response {
     let path = req.uri().path();
-    if path == "/login" || path.starts_with("/static/") || auth.valid(req.headers()) {
+    if path == "/login" || path == "/health" || path.starts_with("/static/") || auth.valid(req.headers()) {
         return next.run(req).await;
     }
     if path.starts_with("/api/") {

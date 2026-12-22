@@ -16,11 +16,12 @@ pub fn visit_url(bound: SocketAddr) -> String {
 
 /// Only for somebody sitting at the machine: not from scripts or services
 /// (no terminal), not over SSH, not on a Linux host without a display.
-pub fn should_open() -> bool {
+/// `launched`: started without a command; a file manager gives no terminal.
+pub fn should_open(launched: bool) -> bool {
     let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
     let has_display =
         !cfg!(target_os = "linux") || ["DISPLAY", "WAYLAND_DISPLAY", "BROWSER"].iter().any(|k| set(k));
-    std::io::stdout().is_terminal() && !set("SSH_CONNECTION") && has_display
+    (launched || std::io::stdout().is_terminal()) && !set("SSH_CONNECTION") && has_display
 }
 
 /// Opens `url` in the background; a failure is reported but never stops the server.
@@ -30,6 +31,14 @@ pub fn open(url: String) {
             eprintln!("could not open a browser ({e}) – open {url} yourself");
         }
     });
+}
+
+/// Opens `url` for a program that ends right afterwards.
+pub fn open_and_wait(url: &str) -> anyhow::Result<()> {
+    if should_open(true) {
+        webbrowser::open(url).map_err(|e| anyhow::anyhow!("could not open a browser ({e}) – open {url} yourself"))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

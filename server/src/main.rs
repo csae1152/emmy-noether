@@ -1,5 +1,6 @@
 //! `emmy-noether` – calibration-history analytics.
 //!
+//!     emmy-noether                                # start and open the browser
 //!     emmy-noether import data/ibm_fez.csv --db noether.db
 //!     emmy-noether import lab.csv --profile trapped-ion --db noether.db
 //!     emmy-noether serve --db noether.db          # http://localhost:8080
@@ -10,6 +11,8 @@ mod auth;
 mod browser;
 mod db;
 mod export;
+mod import;
+mod launch;
 mod profiles;
 mod views;
 mod web;
@@ -22,11 +25,12 @@ use clap::{Parser, Subcommand};
 #[derive(Parser)]
 #[command(name = "emmy-noether", version, about = "Calibration-history analytics for quantum processors")]
 struct Cli {
-    /// SQLite database file (created if missing)
-    #[arg(long, global = true, default_value = "noether.db")]
-    db: PathBuf,
+    /// SQLite database file, created if missing [default: noether.db in the user's data folder]
+    #[arg(long, global = true)]
+    db: Option<PathBuf>,
+    /// Without a command the web interface starts (as with `serve`)
     #[command(subcommand)]
-    cmd: Cmd,
+    cmd: Option<Cmd>,
 }
 
 #[derive(Subcommand)]
@@ -35,7 +39,8 @@ enum Cmd {
     /// and store the results; replaces earlier data of the same backends.
     Import {
         csv: PathBuf,
-        /// Platform profile: superconducting, trapped-ion, neutral-atom, or a path to a TOML file
+        /// Platform profile: superconducting, trapped-ion, neutral-atom,
+        /// auto (from the quantities in the file), or a path to a TOML file
         #[arg(long, default_value = "superconducting")]
         profile: String,
         /// Override the penalty factor k in k * sigma^2 * ln(n) of the level-shift detection
@@ -57,7 +62,7 @@ enum Cmd {
     },
     /// Start the web interface and open it in the default browser.
     Serve {
-        #[arg(long, default_value = "127.0.0.1:8080")]
+        #[arg(long, default_value = DEFAULT_ADDR)]
         addr: String,
         /// Do not open the browser
         #[arg(long)]
@@ -80,40 +85,79 @@ struct LoginArgs {
     no_login: bool,
 }
 
+const DEFAULT_ADDR: &str = "127.0.0.1:8080";
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> std::process::ExitCode {
     let cli = Cli::parse();
-    match cli.cmd {
+    // started without a command, typically by a double click
+    let launched = cli.cmd.is_none();
+    match run(cli, launched).await {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("Error: {e:?}");
+            if launched {
+                launch::wait_for_enter();
+            }
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+/// Database to use; the default lives in the user's data folder, so that every
+/// way of starting the program sees the same data.
+fn db_path(arg: Option<PathBuf>) -> Result<PathBuf> {
+    if let Some(p) = arg {
+        return Ok(p);
+    }
+    let p = launch::default_db();
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    }
+    if p.as_path() != std::path::Path::new("noether.db") && std::path::Path::new("noether.db").exists() {
+        println!("note: using {}; for the noether.db in this folder add --db noether.db", p.display());
+    }
+    Ok(p)
+}
+
+async fn run(cli: Cli, launched: bool) -> Result<()> {
+    // `serve` with its defaults, including those from the environment
+    let cmd = match cli.cmd {
+        Some(c) => c,
+        None => Cli::parse_from(["emmy-noether", "serve"]).cmd.expect("serve is a command"),
+    };
+    match cmd {
         Cmd::Import { csv, profile, penalty } => {
-            let prof = profiles::Profile::load(&profile)?;
+            let db = db_path(cli.db)?;
             let mut settings = analysis::Settings::default();
             if let Some(k) = penalty {
                 settings.penalty_factor = k;
             }
             let t = std::time::Instant::now();
-            let records = analysis::read_csv(&csv)?;
-            let (series, specs, unknown) = analysis::analyse_all(&records, &prof, &settings);
-            let events = analysis::events(&series, &prof, &settings);
-            let mut conn = db::open(&cli.db)?;
-            db::store(&mut conn, &csv.display().to_string(), &prof.name, &specs, &series, &events)?;
-            let n_sync = events.iter().filter(|e| e.synchronous).count();
+            let data = std::fs::read(&csv).with_context(|| format!("cannot open {}", csv.display()))?;
+            let records = import::parse_csv(&data).with_context(|| format!("cannot read {}", csv.display()))?;
+            let prof = match profile.as_str() {
+                "auto" => profiles::Profile::detect(records.iter().map(|r| r.param.as_str())),
+                p => profiles::Profile::load(p)?,
+            };
+            let conn = std::sync::Mutex::new(db::open(&db)?);
+            let s = import::run(&conn, &csv.display().to_string(), &records, &prof, &settings)?;
             println!(
                 "{} rows -> {} series, {} level shifts ({} device-wide, {} local) in {:.1} s -> {}  [profile {}]",
-                records.len(),
-                series.len(),
-                events.len(),
-                n_sync,
-                events.len() - n_sync,
+                s.rows,
+                s.series,
+                s.sync + s.local,
+                s.sync,
+                s.local,
                 t.elapsed().as_secs_f64(),
-                cli.db.display(),
-                prof.name
+                db.display(),
+                s.profile
             );
-            if !unknown.is_empty() {
-                println!(
-                    "note: quantities not in profile '{}' were analysed without transform: {}",
-                    prof.name,
-                    unknown.join(", ")
-                );
+            if !s.unknown.is_empty() {
+                println!("note: quantities not in profile '{}' were analysed without direction: {}", s.profile, s.unknown.join(", "));
+            }
+            if !s.skipped.is_empty() {
+                println!("note: no usable values for: {}", s.skipped.join(", "));
             }
         }
         Cmd::Profiles => {
@@ -127,7 +171,7 @@ async fn main() -> Result<()> {
             println!("\nCustom profile: copy server/profiles/*.toml, edit, and pass its path to --profile.");
         }
         Cmd::Export { out, banner, login } => {
-            let conn = db::open(&cli.db)?;
+            let conn = db::open(&db_path(cli.db)?)?;
             let gate = (!login.no_login).then(|| auth::static_token(&login.user, &login.password));
             let n = export::export(&conn, &out, &banner, gate.as_deref())?;
             println!("{n} files written to {}", out.display());
@@ -136,7 +180,16 @@ async fn main() -> Result<()> {
             }
         }
         Cmd::Serve { addr, no_browser, login } => {
-            let conn = db::open(&cli.db)?;
+            if launched {
+                let running = DEFAULT_ADDR.parse()?;
+                if launch::is_running(running) {
+                    let url = browser::visit_url(running);
+                    println!("already running: {url}");
+                    return browser::open_and_wait(&url);
+                }
+            }
+            let db = db_path(cli.db)?;
+            let conn = db::open(&db).with_context(|| format!("cannot open the database {}", db.display()))?;
             let auth = (!login.no_login).then(|| auth::Auth::new(&login.user, &login.password));
             if let Some(a) = &auth {
                 println!("sign-in required: user '{}'", login.user);
@@ -148,13 +201,22 @@ async fn main() -> Result<()> {
                 }
             }
             let app = web::router(conn, auth);
-            let listener = tokio::net::TcpListener::bind(&addr)
-                .await
-                .with_context(|| format!("cannot listen on {addr} (is the server already running? try another --addr)"))?;
+            let listener = match tokio::net::TcpListener::bind(&addr).await {
+                // port taken by another program: any free one will do after a double click
+                Err(e) if launched && e.kind() == std::io::ErrorKind::AddrInUse => {
+                    tokio::net::TcpListener::bind("127.0.0.1:0").await?
+                }
+                other => other.with_context(|| {
+                    format!("cannot listen on {addr} (is the server already running? try another --addr)")
+                })?,
+            };
             let url = browser::visit_url(listener.local_addr()?);
-            println!("emmy-noether: {url}  (database {})", cli.db.display());
+            println!("emmy-noether: {url}  (database {})", db.display());
             // the socket already accepts connections, so the page cannot load too early
-            if !no_browser && browser::should_open() {
+            if launched {
+                println!("Keep this window open while you work; closing it stops Emmy Noether.");
+            }
+            if !no_browser && browser::should_open(launched) {
                 browser::open(url);
             }
             axum::serve(listener, app).await?;

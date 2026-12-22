@@ -13,6 +13,8 @@ use rusqlite::Connection;
 
 use crate::analysis::Status;
 use crate::db;
+use crate::import::Summary;
+use crate::profiles::{Profile, BUILTIN};
 
 /// How pages link to each other and to their data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,6 +100,8 @@ pub struct Nav {
     pub active: &'static str,
     pub overview_href: String,
     pub events_href: String,
+    /// Upload page; empty in the static export.
+    pub import_href: String,
     pub css: String,
     pub echarts_js: String,
     pub app_js: String,
@@ -121,6 +125,7 @@ impl Nav {
             active,
             overview_href: if current.is_empty() { "/".into() } else { links.overview(current, None) },
             events_href: if current.is_empty() { "/events".into() } else { links.events(current) },
+            import_href: if links == Links::Server { "/import".into() } else { String::new() },
             css: links.asset("app.css"),
             echarts_js: links.asset("echarts.min.js"),
             app_js: links.asset("app.js"),
@@ -154,7 +159,42 @@ pub trait HasNav {
 macro_rules! has_nav {
     ($($t:ty),*) => { $(impl HasNav for $t { fn nav_mut(&mut self) -> &mut Nav { &mut self.nav } })* };
 }
-has_nav!(OverviewPage, EventsPage, QubitPage, EmptyPage);
+has_nav!(OverviewPage, EventsPage, QubitPage, EmptyPage, ImportPage);
+
+/// Upload form and, after an import, its result.
+#[derive(Template)]
+#[template(path = "import.html")]
+pub struct ImportPage {
+    pub nav: Nav,
+    pub profiles: Vec<Profile>,
+    /// Profile selected in the form.
+    pub selected: String,
+    pub error: String,
+    pub file: String,
+    pub summary: Option<Summary>,
+    /// Imported devices and their pages.
+    pub results: Vec<(String, String)>,
+}
+
+pub fn import(conn: &Connection, selected: &str, error: &str, done: Option<(String, Summary)>) -> Result<ImportPage> {
+    let all = db::backends(conn)?;
+    let (file, summary) = done.map_or((String::new(), None), |(f, s)| (f, Some(s)));
+    let results = summary
+        .iter()
+        .flat_map(|s| &s.backends)
+        .map(|b| (b.clone(), Links::Server.overview(b, None)))
+        .collect();
+    let current = all.first().cloned().unwrap_or_default();
+    Ok(ImportPage {
+        nav: Nav::new(Links::Server, &all, &current, "import", ""),
+        profiles: BUILTIN.iter().filter_map(|(n, _)| Profile::builtin(n)).collect(),
+        selected: selected.into(),
+        error: error.into(),
+        file,
+        summary,
+        results,
+    })
+}
 
 /// Stand-alone sign-in page. In server mode the form posts to `/login`; in
 /// the static export `gate.js` checks the input in the browser.

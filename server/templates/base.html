@@ -17,6 +17,7 @@
   <nav>
     <a href="{{ nav.overview_href }}" {% if nav.active == "overview" %}class="active"{% endif %}>Fleet overview</a>
     <a href="{{ nav.events_href }}" {% if nav.active == "events" %}class="active"{% endif %}>Level shifts</a>
+    {% if !nav.import_href.is_empty() %}<a href="{{ nav.import_href }}" {% if nav.active == "import" %}class="active"{% endif %}>Import data</a>{% endif %}
   </nav>
   {% if nav.backends.len() > 1 %}
   <label class="backend">Device
