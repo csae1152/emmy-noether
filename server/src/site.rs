@@ -64,7 +64,7 @@ pub fn render(conn: &Connection, o: &Options, file: &File) -> Result<String> {
             None => anyhow::bail!("no such qubit"),
         },
         File::HeatmapData { backend, param } => serde_json::to_string(&db::heatmap(conn, backend, param)?)?,
-        File::EventsData { backend } => serde_json::to_string(&db::events(conn, backend)?)?,
+        File::EventsData { backend } => serde_json::to_string(&views::events_data(conn, backend)?)?,
         File::QubitData { backend, qubit } => serde_json::to_string(&db::qubit_series(conn, backend, *qubit)?)?,
     })
 }

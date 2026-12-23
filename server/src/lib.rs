@@ -6,6 +6,7 @@
 //! a browser.
 
 pub mod analysis;
+pub mod context;
 pub mod db;
 pub mod export;
 pub mod import;

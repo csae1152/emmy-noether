@@ -13,6 +13,7 @@ on:
       - "Cargo.lock"
       - "benchmarks/stage1/make_demo_data.py"
       - "benchmarks/stage1/make_demo_data_ion.py"
+      - "benchmarks/stage1/make_demo_context.py"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -48,6 +49,7 @@ jobs:
         run: |
           python benchmarks/stage1/make_demo_data.py --out demo.csv
           python benchmarks/stage1/make_demo_data_ion.py --out demo_ion.csv
+          python benchmarks/stage1/make_demo_context.py --out context
 
       - uses: taiki-e/install-action@v2
         with:
@@ -63,6 +65,12 @@ jobs:
           cargo build --release -p emmy-noether-server
           ./target/release/emmy-noether --db demo.db import demo.csv
           ./target/release/emmy-noether --db demo.db import demo_ion.csv --profile trapped-ion
+          for f in cryostat cryostat_log; do
+            ./target/release/emmy-noether --db demo.db import-context context/$f.csv --device demo_backend
+          done
+          for f in ion_trap ion_trap_log; do
+            ./target/release/emmy-noether --db demo.db import-context context/$f.csv --device demo_ion_trap
+          done
           ./target/release/emmy-noether --db demo.db export --out site \
             --browser-import wasm/pkg \
             --banner "Demo with synthetic calibration data – no real device"

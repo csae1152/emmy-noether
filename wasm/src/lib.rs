@@ -85,6 +85,11 @@ impl Site {
                 self.options.banner = if sample { SAMPLE_NOTICE } else { NOTICE }.into();
                 site::page(p, &self.options)
             }
+            Ok(Step::Context(c)) => {
+                let mut p = import("auto", "", None).map_err(js_err)?.with_context(views::Links::Static, name, c);
+                p.upload = "local".into();
+                site::page(p, &self.options)
+            }
             Ok(Step::Assign(a)) => {
                 views::assign(&conn, views::Links::Static, name, "local", &a).and_then(|p| site::page(p, &self.options))
             }

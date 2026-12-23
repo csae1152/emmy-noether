@@ -156,3 +156,9 @@ table.preview td, table.preview th { white-space: nowrap; }
   table.assign td { border: 0; padding: 0; min-width: 0; }
   table.assign select { width: 100%; }
 }
+
+/* ---- comparison with readings and log ---- */
+h3 { font-size: 13.5px; margin: 20px 0 0; }
+.nowrap { white-space: nowrap; }
+ul.near { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; }
+table.assign input:not([type=hidden]) { font: inherit; padding: 6px 8px; border: 1px solid #d4d4cf; border-radius: 6px; width: 90px; }

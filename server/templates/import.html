@@ -19,6 +19,19 @@
     <button class="link-button" name="action" value="show">Change columns or units of this file</button></form>{% endif %}
 </section>
 {% endif %}
+{% if let Some(c) = context %}
+<section class="panel import-done" role="status">
+  <h2>Import finished</h2>
+  {% if c.notes > 0 %}<p>{{ c.notes }} log entries from <strong>{{ file }}</strong>.</p>{% endif %}
+  {% if !c.channels.is_empty() %}<p>{{ c.channels.len() }} quantities from <strong>{{ file }}</strong>:
+  {% for (name, n) in c.channels %}{{ name }} ({{ n }} change{% if *n != 1 %}s{% endif %}){% if !loop.last %}, {% endif %}{% endfor %}.</p>{% endif %}
+  {% if !c.skipped.is_empty() %}<p>Not used, too few readings: {{ c.skipped.join(", ") }}.</p>{% endif %}
+  <p class="import-links">{% for (name, href) in context_links %}<a class="btn-primary" href="{{ href }}">Compare with the events of {{ name }}</a>{% endfor %}</p>
+  {% if !upload.is_empty() %}<form method="post" action="{% if local_js.is_empty() %}/import/assign{% else %}#{% endif %}" data-assign>
+    <input type="hidden" name="upload" value="{{ upload }}"><input type="hidden" name="profile" value="auto">
+    <button class="link-button" name="action" value="show">Change columns or units of this file</button></form>{% endif %}
+</section>
+{% endif %}
 <section class="panel">
   <h2>{% if summary.is_some() %}Import another file{% else %}Upload a calibration history{% endif %}</h2>
   <p class="caption">{% if local_js.is_empty() %}The file is analysed on the computer that runs Emmy Noether.{% else %}The file is
@@ -43,6 +56,8 @@
   <p class="caption">CSV (comma, semicolon or tab), Excel (.xlsx, .xls) or OpenDocument (.ods). Every row needs a calibration time;
   times without a time zone are read as UTC. If your columns differ from the ones below, you can assign them and their
   units in the next step.</p>
+  <p class="caption"><strong>Cryostat, laser, electronics, log:</strong> files without a qubit column are compared with the
+  device-wide events of a device you have already imported, e.g. temperatures over time or a list of dates and texts.</p>
   <p class="caption">Files with these column names are imported right away, values in the units listed below:</p>
   <pre>backend,calibrated_at,qubit,param,value
 my_device,2026-01-31T06:00:00Z,0,t1,0.000182

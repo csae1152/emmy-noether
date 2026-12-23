@@ -240,6 +240,11 @@ fn import_step(st: &AppState, up: &Upload, key: &str, choice: &str, result: anyh
             p.upload = key.into();
             page(st, p)?.into_response()
         }
+        Ok(Step::Context(c)) => {
+            let mut p = views::import(&conn, "auto", "", None)?.with_context(L, &up.name, c);
+            p.upload = key.into();
+            page(st, p)?.into_response()
+        }
         Ok(Step::Assign(a)) => {
             let status = if a.error.is_empty() { StatusCode::OK } else { StatusCode::BAD_REQUEST };
             (status, page(st, views::assign(&conn, L, &up.name, key, &a)?)?).into_response()
@@ -262,9 +267,9 @@ async fn api_heatmap(State(db): State<Db>, Query(q): Query<BackendQuery>) -> Res
     Ok(Json(db::heatmap(&conn, &backend, &param)?))
 }
 
-async fn api_events(State(db): State<Db>, Query(q): Query<BackendQuery>) -> Res<Json<Vec<db::EventRow>>> {
+async fn api_events(State(db): State<Db>, Query(q): Query<BackendQuery>) -> Res<Json<views::EventsData>> {
     let conn = db.lock().unwrap();
-    Ok(Json(db::events(&conn, &q.backend.unwrap_or_default())?))
+    Ok(Json(views::events_data(&conn, &q.backend.unwrap_or_default())?))
 }
 
 async fn api_qubit(State(db): State<Db>, Path((backend, qubit)): Path<(String, i64)>) -> Res<Json<Vec<db::SeriesRow>>> {

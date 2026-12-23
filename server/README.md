@@ -134,6 +134,36 @@ The workflow `.github/workflows/pages.yml` does exactly this with the
 synthetic demo data on every push to `main` and publishes the result on
 GitHub Pages.
 
+## What else changed: cryostat, laser, log
+
+Files without qubits are context for the calibration history of a device that
+is already imported: readings over time (`Time, MXC temperature (mK), ...`, or
+one row per value) and logs (`Time, Entry`). Upload them like any other file,
+or
+
+```bash
+./target/release/emmy-noether import-context cryostat.csv --device my_device --db noether.db
+./target/release/emmy-noether import-context log.csv --device my_device --db noether.db
+```
+
+The page *Level shifts* then shows the readings below the shifts of the qubits
+and lists for every device-wide event what changed within the profile's
+`sync_window`: steps and short excursions of a reading, and log entries.
+Slow drifts are not counted as changes.
+
+Coincidence is not cause, and a reading that changes often is near every event.
+So every source gets the probability of matching at least as many events by
+chance: its changes, widened by the window, cover a share *c* of the period;
+the number of matches of *n* events is then binomial (*n*, *c*). The value is
+corrected for the number of sources (Šidák); below 5 % the source is marked
+*more than chance*. One event is rarely enough for that. The log counts as one
+source, whatever the entries say.
+
+A new import of a reading replaces the earlier one of the same name; log
+entries are added. Both stay when the calibration history is imported again.
+
+Synthetic example with known relations: `benchmarks/stage1/make_demo_context.py`.
+
 ## Platforms
 
 The analysis is configured per hardware platform by a profile. Three are
@@ -226,6 +256,7 @@ pilot partner shows which of them matter.
 |---|---|
 | `src/auth.rs`, `templates/login.html`, `static/gate.js` | Sign-in: sessions, middleware, sign-in page, static-site gate |
 | `src/site.rs`, `static/local.js`, `../wasm/` | Pages by file name; upload page that runs in the browser |
+| `src/context.rs` | Readings and logs: changes, device-wide events, probability by chance |
 | `src/table.rs`, `src/mapping.rs`, `templates/assign.html` | Reading CSV and spreadsheets; assignment of columns and units |
 | `src/import.rs`, `templates/import.html` | CSV reading and import, shared by command line and upload page |
 | `src/launch.rs` | Start without a command: database folder, detection of a running instance |

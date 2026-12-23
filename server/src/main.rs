@@ -39,6 +39,15 @@ enum Cmd {
         #[arg(long)]
         penalty: Option<f64>,
     },
+    /// Add readings of a device (cryostat, laser, electronics) or a log with
+    /// dates and texts, to compare them with its device-wide events.
+    ImportContext {
+        /// CSV or spreadsheet with a time column and either numbers or texts
+        file: PathBuf,
+        /// Device the data belong to; needed if several devices are imported
+        #[arg(long)]
+        device: Option<String>,
+    },
     /// List the built-in platform profiles and their quantities.
     Profiles,
     /// Write all pages and data as static files (for GitHub Pages and similar hosts).
@@ -173,6 +182,20 @@ async fn run(cli: Cli, launched: bool) -> Result<()> {
             }
             if !s.skipped.is_empty() {
                 println!("note: no usable values for: {}", s.skipped.join(", "));
+            }
+        }
+        Cmd::ImportContext { file, device } => {
+            let db = db_path(cli.db)?;
+            let data = std::fs::read(&file).with_context(|| format!("cannot open {}", file.display()))?;
+            let up = import::Upload { name: file.display().to_string(), data };
+            let conn = std::sync::Mutex::new(db::open(&db)?);
+            let s = import::context_file(&conn, &up, device.as_deref())?;
+            println!("{} -> {}: {} channels, {} log entries", file.display(), s.backends.join(", "), s.channels.len(), s.notes);
+            for (name, n) in &s.channels {
+                println!("  {name}: {n} changes");
+            }
+            if !s.skipped.is_empty() {
+                println!("note: too few readings for: {}", s.skipped.join(", "));
             }
         }
         Cmd::Profiles => {

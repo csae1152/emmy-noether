@@ -8,9 +8,46 @@
     Upward triangles are degradations (for frequencies: increases), downward improvements.</p>
   <div id="events" class="chart tall" data-src="{{ events_src }}" data-qubit="{{ qubit_pattern }}"></div>
 </section>
+{% if !sources.is_empty() %}
+<section class="panel">
+  <h2>What else changed</h2>
+  <p class="caption">Readings and log entries that changed within {{ window }} of a device-wide event. This is a coincidence in
+    time, not proof of a cause.</p>
+  {% if incidents.is_empty() %}<p>No device-wide events to compare with.</p>{% else %}
+  <div class="scroll"><table class="data">
+    <thead><tr><th>Device-wide event</th><th class="num">Qubits</th><th>Quantities</th><th>At about the same time</th></tr></thead>
+    <tbody>
+    {% for i in incidents %}
+    <tr><td class="nowrap">{{ i.date }}</td><td class="num">{{ i.qubits }}</td><td>{{ i.params }}</td>
+      <td>{% if i.near.is_empty() %}<span class="hint">nothing found</span>{% else %}<ul class="near">{% for (name, what, when) in i.near %}
+        <li><b>{{ name }}</b> {{ what }} <span class="hint">{{ when }}</span></li>{% endfor %}</ul>{% endif %}</td></tr>
+    {% endfor %}
+    </tbody></table></div>
+  <h3>Could it be chance?</h3>
+  <p class="caption">A source that changes often is near every event. The last column is the probability of matching at least this
+    many events by chance, corrected for the number of sources compared. Below {{ threshold }} the source is marked.{% if incidents.len() == 1 %} With a single event, chance can rarely be ruled out; a second one makes the comparison much stronger.{% endif %}</p>
+  <div class="scroll"><table class="data">
+    <thead><tr><th>Source</th><th class="num">Changes</th><th class="num">Events matched</th><th class="num">Probability by chance</th><th></th></tr></thead>
+    <tbody>
+    {% for s in sources %}
+    <tr><td>{{ s.name }}</td><td class="num">{{ s.changes }}</td>
+      {% if s.no_overlap %}<td class="num">–</td><td class="num">–</td><td><span class="hint">no readings during an event</span></td>
+      {% else %}<td class="num">{{ s.matched }}</td><td class="num">{% if s.none %}–{% else %}{{ s.chance }}{% endif %}</td>
+      <td>{% if s.related %}<span class="chip kind-sync"><span class="dot"></span>more than chance</span>{% else if s.none %}<span class="hint">no match</span>{% else %}<span class="hint">could be chance</span>{% endif %}</td>{% endif %}</tr>
+    {% endfor %}
+    </tbody></table></div>
+  {% endif %}
+</section>
+{% else if !nav.import_href.is_empty() && !incidents.is_empty() %}
+<section class="panel">
+  <h2>What else changed?</h2>
+  <p class="caption">Add cryostat, laser or electronics readings, or a log with dates and texts, to see what changed at the time of
+    the {{ incidents.len() }} device-wide event{% if incidents.len() != 1 %}s{% endif %}. <a href="{{ nav.import_href }}">Import data</a></p>
+</section>
+{% endif %}
 <section class="panel">
   <h2>All shifts</h2>
-  <table class="data">
+  <div class="scroll"><table class="data">
     <thead><tr><th>Date</th><th>Qubit</th><th>Quantity</th><th>Type</th><th class="num">Size</th><th class="num">Qubits shifting together</th></tr></thead>
     <tbody>
     {% for e in rows %}
@@ -24,6 +61,6 @@
     </tr>
     {% endfor %}
     </tbody>
-  </table>
+  </table></div>
 </section>
 {% endblock %}

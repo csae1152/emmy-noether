@@ -135,6 +135,11 @@ impl Table {
 fn cell_text(c: &Data) -> String {
     match c {
         Data::Empty | Data::Error(_) => String::new(),
+        // a time of day without a date is less than one day
+        Data::DateTime(d) if d.as_f64() < 1.0 => {
+            let s = (d.as_f64() * 86_400.0).round() as u32;
+            format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+        }
         Data::DateTime(d) => d.as_datetime().map_or_else(|| d.as_f64().to_string(), |t| t.format("%Y-%m-%dT%H:%M:%S").to_string()),
         other => other.to_string().trim().to_string(),
     }

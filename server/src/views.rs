@@ -13,8 +13,9 @@ use rusqlite::Connection;
 
 use crate::analysis::Status;
 use crate::db;
-use crate::import::{header_key, Assignment, Summary};
-use crate::mapping::{self, QubitFrom, Unit};
+use crate::import::{header_key, Assignment, ContextSummary, Summary};
+use crate::context::{self, Change, Incident, Match};
+use crate::mapping::{self, Layout, QubitFrom, Unit};
 use crate::profiles::{Profile, BUILTIN};
 
 /// How pages link to each other and to their data.
@@ -173,6 +174,9 @@ pub struct ImportPage {
     pub local_js: String,
     /// Offer a sample file (static site only).
     pub sample: bool,
+    /// Result of an import of readings or log entries, with the page showing them.
+    pub context: Option<ContextSummary>,
+    pub context_links: Vec<(String, String)>,
     /// Key of the kept upload, to change its columns and units afterwards.
     pub upload: String,
 }
@@ -220,8 +224,29 @@ fn import_page(
         results,
         local_js: String::new(),
         sample: false,
+        context: None,
+        context_links: Vec::new(),
         upload: String::new(),
     })
+}
+
+impl ImportPage {
+    /// Shows the result of an import of readings or log entries.
+    pub fn with_context(mut self, links: Links, file: &str, c: ContextSummary) -> ImportPage {
+        self.file = file.into();
+        self.context_links = c.backends.iter().map(|b| (b.clone(), links.events(b))).collect();
+        if let Some(b) = c.backends.first() {
+            // the menu leads to the device just imported
+            self.nav.overview_href = links.overview(b, None);
+            self.nav.events_href = links.events(b);
+            for o in &mut self.nav.backends {
+                o.selected = o.label == *b;
+            }
+            self.nav.current = b.clone();
+        }
+        self.context = Some(c);
+        self
+    }
 }
 
 /// Drop-down of the assignment page (`href` holds the value of an option).
@@ -254,7 +279,11 @@ pub struct AssignPage {
     pub error: String,
     pub sheets: Vec<String>,
     pub sheet: String,
-    pub long: bool,
+    /// "wide", "long" or "log"
+    pub layout: &'static str,
+    /// Readings of the device or a log, not calibration values.
+    pub context: bool,
+    pub devices: Vec<String>,
     pub fields: Vec<Field>,
     pub fixed_device: bool,
     pub device_name: String,
@@ -285,14 +314,20 @@ pub fn assign(conn: &Connection, links: Links, file: &str, upload: &str, a: &Ass
         _ => None,
     };
     let mut qubit_first = if m.qubit.is_none() { choose(None) } else { vec![] };
-    if !m.long {
+    if m.layout == Layout::Wide {
         qubit_first.push(entry("In the column names, like “T1 Q0”", "names", m.qubit == Some(QubitFrom::Names)));
     }
-    let mut fields = vec![
-        column("time", "Calibration time", m.time, choose(m.time)),
-        column("qubit", "Qubit", qubit, qubit_first),
-    ];
-    if m.long {
+    qubit_first.push(entry("None: readings of the whole device", "device", m.qubit == Some(QubitFrom::Device)));
+    let time_label = if m.is_context() { "Time" } else { "Calibration time" };
+    let mut fields = vec![column("time", time_label, m.time, choose(m.time))];
+    if m.is_context() {
+        fields.push(column("clock", "Time of day", m.clock, vec![entry("Not in a separate column", "", m.clock.is_none())]));
+    }
+    match m.layout {
+        Layout::Log => fields.push(column("text", "Text", m.text, choose(m.text))),
+        _ => fields.push(column("qubit", "Qubit", qubit, qubit_first)),
+    }
+    if m.layout == Layout::Long {
         fields.push(column("param", "Quantity", m.param, choose(m.param)));
         fields.push(column("value", "Value", m.value, choose(m.value)));
     }
@@ -329,7 +364,13 @@ pub fn assign(conn: &Connection, links: Links, file: &str, upload: &str, a: &Ass
         error: a.error.clone(),
         sheets: t.sheets.clone(),
         sheet: t.sheet.clone(),
-        long: m.long,
+        layout: match m.layout {
+            Layout::Wide => "wide",
+            Layout::Long => "long",
+            Layout::Log => "log",
+        },
+        context: m.is_context(),
+        devices: all.clone(),
         fields,
         fixed_device: m.device.is_none(),
         device_name: m.device_name.clone(),
@@ -445,6 +486,134 @@ pub struct EventsPage {
     pub rows: Vec<EventView>,
     pub n_sync: usize,
     pub n_local: usize,
+    pub incidents: Vec<IncidentView>,
+    pub sources: Vec<SourceView>,
+    /// Match window, e.g. "3 d".
+    pub window: String,
+    pub threshold: String,
+}
+
+/// Device-wide event with the changes found at about the same time.
+pub struct IncidentView {
+    pub date: String,
+    pub qubits: usize,
+    pub params: String,
+    /// (source, what changed, when relative to the event)
+    pub near: Vec<(String, String, String)>,
+}
+
+/// How often a source changed together with the qubits.
+pub struct SourceView {
+    pub name: String,
+    pub changes: usize,
+    pub matched: String,
+    pub chance: String,
+    pub related: bool,
+    pub none: bool,
+    /// No event during the time covered by the source.
+    pub no_overlap: bool,
+}
+
+/// Data of the chart on the page of level shifts.
+#[derive(serde::Serialize)]
+pub struct EventsData {
+    pub shifts: Vec<db::EventRow>,
+    /// Observed period of the device.
+    pub period: [String; 2],
+    pub channels: Vec<ChannelData>,
+    pub notes: Vec<(String, String)>,
+    pub incidents: Vec<String>,
+}
+
+#[derive(serde::Serialize)]
+pub struct ChannelData {
+    pub name: String,
+    pub unit: String,
+    /// Milliseconds since 1970.
+    pub start: i64,
+    pub step: i64,
+    pub values: Vec<Option<f64>>,
+    pub changes: Vec<String>,
+}
+
+fn sync_window(conn: &Connection, backend: &str, step_s: i64) -> Result<i64> {
+    let profile = Profile::builtin(&db::summary(conn, backend)?.profile);
+    Ok(profile.map_or(if step_s >= 86_400 { 3 * step_s } else { 4 * step_s }, |p| p.sync_window_s))
+}
+
+fn incidents_of(ev: &[db::EventRow], window_s: i64) -> Vec<Incident> {
+    let shifts: Vec<_> = ev
+        .iter()
+        .filter(|e| e.synchronous)
+        .filter_map(|e| Some((crate::analysis::parse_time(&e.time)?, e.qubit, e.param.clone())))
+        .collect();
+    context::incidents(&shifts, window_s)
+}
+
+pub fn events_data(conn: &Connection, backend: &str) -> Result<EventsData> {
+    let shifts = db::events(conn, backend)?;
+    let (first, last, step) = db::period(conn, backend)?;
+    let iso = |t: chrono::DateTime<chrono::Utc>| t.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    // five digits are enough for a chart and keep the file small
+    let round = |v: f64| format!("{v:.4e}").parse().unwrap_or(v);
+    let channels = db::channels(conn, backend)?
+        .into_iter()
+        .map(|c| ChannelData {
+            start: c.start.timestamp_millis(),
+            step: c.step_s * 1000,
+            values: c.values.iter().map(|v| v.map(round)).collect(),
+            changes: c.changes.iter().map(|c| iso(c.time)).collect(),
+            name: c.name,
+            unit: c.unit,
+        })
+        .collect();
+    Ok(EventsData {
+        incidents: incidents_of(&shifts, sync_window(conn, backend, step)?).iter().map(|i| iso(i.time)).collect(),
+        shifts,
+        period: [iso(first), iso(last)],
+        channels,
+        notes: db::notes(conn, backend)?.into_iter().map(|n| (iso(n.time), n.text)).collect(),
+    })
+}
+
+/// About three significant digits.
+fn short(v: f64) -> String {
+    let a = v.abs();
+    if a != 0.0 && !(1e-2..1e5).contains(&a) {
+        format!("{v:.1e}")
+    } else if a >= 100.0 {
+        format!("{v:.0}")
+    } else if a >= 10.0 {
+        format!("{v:.1}")
+    } else {
+        format!("{v:.2}")
+    }
+}
+
+fn describe_change(c: &Change, unit: &str) -> String {
+    let unit = if unit.is_empty() { String::new() } else { format!(" {unit}") };
+    if c.excursion {
+        format!("briefly {}{unit}, usually {}", short(c.after), short(c.before))
+    } else {
+        format!("{} → {}{unit}", short(c.before), short(c.after))
+    }
+}
+
+/// "same day", "2 d before", "6 h after": time of a change relative to an event.
+fn relative(change: chrono::DateTime<chrono::Utc>, event: chrono::DateTime<chrono::Utc>, step_s: i64) -> String {
+    let d = (change - event).num_seconds();
+    // the event lies anywhere within its bin
+    if (0..step_s).contains(&d) {
+        return if step_s == 86_400 { "same day".into() } else { format!("within the same {}", fmt_step(step_s)) };
+    }
+    let (n, side) = if d < 0 { (-d, "before") } else { (d - step_s, "after") };
+    if step_s >= 86_400 {
+        // whole calendar days
+        let days = if d < 0 { (n + 86_399) / 86_400 } else { d / 86_400 };
+        return format!("{days} d {side}");
+    }
+    let h = (n as f64 / 3600.0).ceil().max(1.0) as i64;
+    if h >= 48 { format!("{} d {side}", h / 24) } else { format!("{h} h {side}") }
 }
 
 pub struct SeriesCard {
@@ -573,6 +742,61 @@ pub fn events(conn: &Connection, links: Links, banner: &str, backend: &str) -> R
     let info = db::param_map(conn, backend)?;
     let ev = db::events(conn, backend)?;
     let n_sync = ev.iter().filter(|e| e.synchronous).count();
+
+    let (first, last, step) = db::period(conn, backend)?;
+    let window_s = sync_window(conn, backend, step)?;
+    let inc = incidents_of(&ev, window_s);
+    let end = last + chrono::Duration::seconds(step);
+    let channels = db::channels(conn, backend)?;
+    let notes = db::notes(conn, backend)?;
+    // (name, match, description of every change with its time)
+    let mut found: Vec<(String, Match, Vec<(chrono::DateTime<chrono::Utc>, String)>)> = Vec::new();
+    for c in &channels {
+        let times: Vec<_> = c.changes.iter().map(|x| x.time).collect();
+        let m = context::compare(&inc, &times, (first.max(c.start), end.min(c.end())), window_s);
+        found.push((c.name.clone(), m, c.changes.iter().map(|x| (x.time, describe_change(x, &c.unit))).collect()));
+    }
+    if !notes.is_empty() {
+        let times: Vec<_> = notes.iter().map(|n| n.time).collect();
+        let m = context::compare(&inc, &times, (first, end), window_s);
+        found.push(("Log".into(), m, notes.iter().map(|n| (n.time, n.text.clone())).collect()));
+    }
+    let n_sources = found.iter().filter(|(_, m, _)| m.of > 0).count();
+    let incidents = inc
+        .iter()
+        .enumerate()
+        .rev() // latest first, like the table of shifts
+        .map(|(k, i)| IncidentView {
+            date: crate::analysis::fmt_time(i.time, step).replace('T', " "),
+            qubits: i.n_qubits,
+            params: i.params.iter().map(|p| label_of(&info, p)).collect::<Vec<_>>().join(", "),
+            near: found
+                .iter()
+                .filter_map(|(name, m, what)| {
+                    let (t, text) = &what[m.hits[k]?];
+                    Some((name.clone(), text.clone(), relative(*t, i.time, step)))
+                })
+                .collect(),
+        })
+        .collect();
+    let mut sources: Vec<(f64, SourceView)> = found
+        .iter()
+        .map(|(name, m, _)| {
+            let p = context::corrected(m.p, n_sources);
+            let v = SourceView {
+                name: name.clone(),
+                changes: m.n_changes,
+                matched: format!("{} of {}", m.matched, m.of),
+                chance: if p < 0.001 { "< 0.1 %".into() } else if p < 0.1 { format!("{:.1} %", 100.0 * p) } else { format!("{:.0} %", 100.0 * p) },
+                related: m.matched > 0 && p < context::SIGNIFICANT,
+                none: m.matched == 0,
+                no_overlap: m.of == 0,
+            };
+            (if m.of == 0 { 2.0 } else { p }, v)
+        })
+        .collect();
+    sources.sort_by(|a, b| a.0.total_cmp(&b.0));
+
     let rows = ev
         .into_iter()
         .map(|e| EventView {
@@ -600,6 +824,10 @@ pub fn events(conn: &Connection, links: Links, banner: &str, backend: &str) -> R
         qubit_pattern: links.qubit_pattern(backend),
         n_local: rows.len() - n_sync,
         n_sync,
+        incidents,
+        sources: sources.into_iter().map(|(_, v)| v).collect(),
+        window: fmt_step(window_s),
+        threshold: format!("{:.0} %", 100.0 * context::SIGNIFICANT),
         rows,
         backend: backend.to_string(),
     })

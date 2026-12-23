@@ -17,8 +17,9 @@
     {% else %}<input type="hidden" name="sheet" value="{{ sheet }}">{% endif %}
     <label class="field"><span>Quantities</span>
       <select name="layout" data-refresh>
-        <option value="wide" {% if !long %}selected{% endif %}>One column per quantity</option>
-        <option value="long" {% if long %}selected{% endif %}>One row per value</option>
+        <option value="wide" {% if layout == "wide" %}selected{% endif %}>One column per quantity</option>
+        <option value="long" {% if layout == "long" %}selected{% endif %}>One row per value</option>
+        <option value="log" {% if layout == "log" %}selected{% endif %}>None: log with dates and texts</option>
       </select></label>
     {% for f in fields %}
     <label class="field"><span>{{ f.label }}</span>
@@ -27,20 +28,24 @@
       </select></label>
     {% endfor %}
     {% if fixed_device %}
-    <label class="field"><span>Name of the device</span><input name="device_name" value="{{ device_name }}"></label>
+    <label class="field"><span>Name of the device</span><input name="device_name" value="{{ device_name }}" list="devices" autocomplete="off"></label>
+    <datalist id="devices">{% for d in devices %}<option value="{{ d }}">{% endfor %}</datalist>
     {% else %}<input type="hidden" name="device_name" value="{{ device_name }}">{% endif %}
-    <label class="field"><span>Platform</span>
+    {% if !context %}<label class="field"><span>Platform</span>
       <select name="profile">
         <option value="auto">Detect from the quantities</option>
         {% for p in profiles %}<option value="{{ p.name }}" {% if p.name == selected %}selected{% endif %}>{{ p.name }}</option>{% endfor %}
-      </select></label>
+      </select></label>{% else %}<input type="hidden" name="profile" value="{{ selected }}">{% endif %}
   </div>
+  {% if context %}<p class="caption">These data have no qubit number. They are compared with the device-wide events of a device
+  whose calibration history is already imported{% if devices.is_empty() %} – <strong>there is none yet, please import it first</strong>{% endif %}.</p>{% endif %}
   <button class="btn-secondary" name="action" value="refresh" data-busy="Updating…">Update quantities</button>
 </section>
 <section class="panel">
-  <h2>Quantities</h2>
-  {% if rows.is_empty() %}<p class="caption">No quantities found with this structure.</p>{% else %}
-  <p class="caption">Typical value is the median in the file. Units marked “please check” were inferred from the size of the values.</p>
+  <h2>{% if layout == "log" %}Log{% else %}Quantities{% endif %}</h2>
+  {% if layout == "log" %}<p class="caption">Every row with a text becomes an entry. Entries already imported stay.</p>
+  {% else if rows.is_empty() %}<p class="caption">No quantities found with this structure.</p>{% else %}
+  <p class="caption">Typical value is the median in the file. {% if context %}The unit is only shown, values are not converted.{% else %}Units marked “please check” were inferred from the size of the values.{% endif %}</p>
   <div class="scroll"><table class="data assign">
     <thead><tr><th>In the file</th><th class="num">Typical value</th><th>Import as</th><th>Unit in the file</th></tr></thead>
     <tbody>
@@ -50,12 +55,12 @@
       <td class="num">{{ q.typical }}</td>
       <td><select name="to" aria-label="Import {{ q.key }} as">
         <option value="">Do not import</option>
-        <option value="=" {% if q.to == "=" %}selected{% endif %}>Keep the name</option>
-        {% for (name, label) in params %}<option value="{{ name }}" {% if *name == q.to %}selected{% endif %}>{{ label }}</option>{% endfor %}
+        <option value="=" {% if q.to == "=" %}selected{% endif %}>{% if context %}Import{% else %}Keep the name{% endif %}</option>
+        {% if !context %}{% for (name, label) in params %}<option value="{{ name }}" {% if *name == q.to %}selected{% endif %}>{{ label }}</option>{% endfor %}{% endif %}
       </select></td>
-      <td><select name="unit" aria-label="Unit of {{ q.key }}">
+      <td>{% if context %}<input name="unit" value="{{ q.unit }}" size="8" aria-label="Unit of {{ q.key }}">{% else %}<select name="unit" aria-label="Unit of {{ q.key }}">
         {% for u in units %}<option value="{{ u.key }}" {% if u.key == q.unit %}selected{% endif %}>{{ u.label }}</option>{% endfor %}
-      </select>{% if q.check %} <span class="check">please check</span>{% endif %}</td>
+      </select>{% endif %}{% if q.check %} <span class="check">please check</span>{% endif %}</td>
     </tr>
     {% endfor %}
     </tbody></table></div>

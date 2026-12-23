@@ -72,23 +72,60 @@
     // ---- level-shift timeline ------------------------------------------------
     const ev = document.getElementById('events');
     if (ev) {
-      get(ev.dataset.src).then(rows => {
+      get(ev.dataset.src).then(d => {
+        const lanes = d.channels.slice(0, 12);
+        const log = d.notes.length > 0;
+        // one panel per channel below the shifts, all with the same time axis
+        const TOP = 36, MAIN = lanes.length || log ? 340 : 448, GAP = 30, LANE = 62, LOG = 22;
+        const grids = [{ left: 64, right: 24, top: TOP, height: MAIN }];
+        let y = TOP + MAIN + GAP + 12;
+        if (log) { grids.push({ left: 64, right: 24, top: y, height: LOG }); y += LOG + GAP; }
+        for (const _ of lanes) { grids.push({ left: 64, right: 24, top: y, height: LANE, tooltip: { trigger: 'axis' } }); y += LANE + GAP; }
+        ev.style.height = y + 10 + 'px';
         const chart = mount(ev);
         const pt = e => ({ value: [e.time, e.qubit, e.size_sd, e.param, e.n_sync, e.neutral, e.date], symbolRotate: e.size_sd > 0 ? 0 : 180 });
         const mk = (name, color, data) => ({
           name, type: 'scatter', symbol: 'triangle', symbolSize: v => 7 + Math.min(9, Math.abs(v[2]) * 1.5),
-          itemStyle: { color, borderColor: '#ffffff', borderWidth: 1 }, data,
+          itemStyle: { color, borderColor: '#ffffff', borderWidth: 1 }, data, z: 3,
+          tooltip: { formatter: p => `${p.value[6].replace('T', ' ')} · Q${p.value[1]} · ${esc(p.value[3])}<br>${p.seriesName}, ${p.value[5] ? (p.value[2] > 0 ? 'higher' : 'lower') : (p.value[2] > 0 ? 'worse' : 'better')} by <b>${Math.abs(p.value[2]).toFixed(1)} sd</b><br>${p.value[4]} qubits shifted at about the same time` },
         });
+        // device-wide events run through all panels
+        const marks = { symbol: 'none', silent: true, animation: false, label: { show: false },
+                        lineStyle: { color: SYNC, type: 'dashed', width: 1.25, opacity: 0.8 }, data: d.incidents.map(t => ({ xAxis: t })) };
+        const title = (i, text) => ({ text, left: 64, top: grids[i].top - 19, textStyle: { fontSize: 11.5, fontWeight: 600, color: INK } });
+        const first = log ? 2 : 1;
+        const num = v => { const a = Math.abs(v); return a !== 0 && (a < 1e-2 || a >= 1e5) ? v.toExponential(2) : +v.toPrecision(4) + ''; };
+        // the chart library cannot scale axes of values like 1e-11
+        const factor = lanes.map(c => { const m = Math.max(...c.values.map(v => Math.abs(v ?? 0))); return m > 0 && m < 1e-4 ? 10 ** -Math.floor(Math.log10(m)) : 1; });
+        const logScale = c => { const v = c.values.filter(x => x != null); const lo = Math.min(...v); return lo > 0 && Math.max(...v) / lo > 30; };
         chart.setOption({
           ...base,
-          legend: { top: 0, left: 0, textStyle: { color: INK }, itemWidth: 12 },
-          grid: { left: 52, right: 24, top: 36, bottom: 36 },
-          tooltip: { formatter: p => `${p.value[6].replace('T', ' ')} · Q${p.value[1]} · ${esc(p.value[3])}<br>${p.seriesName}, ${p.value[5] ? (p.value[2] > 0 ? 'higher' : 'lower') : (p.value[2] > 0 ? 'worse' : 'better')} by <b>${Math.abs(p.value[2]).toFixed(1)} sd</b><br>${p.value[4]} qubits shifted at about the same time` },
-          xAxis: { type: 'time', ...axis },
-          yAxis: { type: 'value', inverse: true, min: 'dataMin', max: 'dataMax', minInterval: 1, ...axis, axisLabel: { color: INK2, formatter: v => 'Q' + v } },
-          series: [mk('Device-wide', SYNC, rows.filter(e => e.synchronous).map(pt)), mk('Local', LOCAL, rows.filter(e => !e.synchronous).map(pt))],
+          legend: { top: 0, left: 0, textStyle: { color: INK }, itemWidth: 12, data: ['Device-wide', 'Local'] },
+          title: [...(log ? [title(1, 'Log')] : []), ...lanes.map((c, i) => title(first + i, c.unit ? `${c.name} (${c.unit})` : c.name))],
+          grid: grids,
+          axisPointer: { link: [{ xAxisIndex: 'all' }], lineStyle: { color: '#b5b5b0' } },
+          tooltip: { confine: true },
+          xAxis: grids.map((_, i) => ({ type: 'time', gridIndex: i, min: d.period[0], max: d.period[1], ...axis,
+            axisLabel: { ...axis.axisLabel, show: i === 0 || i === grids.length - 1 }, splitLine: { show: i === 0, lineStyle: { color: RULE } } })),
+          yAxis: grids.map((_, i) => i === 0
+            ? { type: 'value', inverse: true, min: 'dataMin', max: 'dataMax', minInterval: 1, ...axis, axisLabel: { color: INK2, formatter: v => 'Q' + v } }
+            : log && i === 1 ? { type: 'value', gridIndex: 1, min: 0, max: 1, show: false }
+            : { type: logScale(lanes[i - first]) ? 'log' : 'value', gridIndex: i, scale: true, splitNumber: 2, ...axis, axisLabel: { color: INK2, fontSize: 10.5, formatter: v => num(v / factor[i - first]) } }),
+          series: [
+            { ...mk('Device-wide', SYNC, d.shifts.filter(e => e.synchronous).map(pt)), markLine: marks },
+            mk('Local', LOCAL, d.shifts.filter(e => !e.synchronous).map(pt)),
+            ...(log ? [{ name: 'Log', type: 'scatter', xAxisIndex: 1, yAxisIndex: 1, symbol: 'diamond', symbolSize: 12, cursor: 'default',
+              itemStyle: { color: INK, borderColor: '#ffffff', borderWidth: 1 }, data: d.notes.map(n => [n[0], 0.5, n[1]]), markLine: marks, z: 3,
+              tooltip: { formatter: p => `${p.value[0].slice(0, 16).replace('T', ' ')}<br><b>${esc(p.value[2])}</b>` } }] : []),
+            ...lanes.map((c, i) => ({
+              name: esc(c.name), type: 'line', xAxisIndex: first + i, yAxisIndex: first + i, showSymbol: false, cursor: 'default',
+              lineStyle: { width: 1.25, color: LOCAL }, itemStyle: { color: LOCAL }, markLine: marks,
+              data: c.values.map((v, k) => [c.start + k * c.step, v == null ? null : v * factor[i]]),
+              tooltip: { valueFormatter: v => v == null ? '–' : num(v / factor[i]) + (c.unit ? ' ' + c.unit : '') },
+            })),
+          ],
         });
-        chart.on('click', p => { EN.go(ev.dataset.qubit.replace('{q}', p.value[1])); });
+        chart.on('click', p => { if (p.seriesIndex < 2) EN.go(ev.dataset.qubit.replace('{q}', p.value[1])); });
       });
     }
 

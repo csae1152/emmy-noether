@@ -7,7 +7,8 @@ use rusqlite::Connection;
 
 use crate::analysis::{self, Record, Settings};
 use crate::db;
-use crate::mapping::{Mapping, STANDARD};
+use crate::context;
+use crate::mapping::{Layout, Mapping, STANDARD};
 use crate::profiles::{ParamSpec, Profile};
 use crate::table::Table;
 
@@ -116,8 +117,20 @@ pub struct Assignment {
     pub error: String,
 }
 
+/// Result of an import of readings or log entries.
+#[derive(Debug, Clone, Default)]
+pub struct ContextSummary {
+    pub backends: Vec<String>,
+    /// Channel names with the number of changes found.
+    pub channels: Vec<(String, usize)>,
+    pub notes: usize,
+    /// Channels with too few readings.
+    pub skipped: Vec<String>,
+}
+
 pub enum Step {
     Done(Summary),
+    Context(ContextSummary),
     /// The user has to assign the columns or correct the assignment.
     Assign(Box<Assignment>),
 }
@@ -138,7 +151,8 @@ pub fn start(db: &Mutex<Connection>, up: &Upload, profile: &str) -> Result<Step>
     if let Some(m) = Mapping::standard(&table) {
         return Ok(Step::Done(finish(db, &up.name, &m.records(&table)?, profile)?));
     }
-    let mapping = Mapping::guess(&table, &up.name);
+    let devices = db::backends(&db.lock().unwrap())?;
+    let mapping = Mapping::guess(&table, &up.name, &devices);
     Ok(Step::Assign(Box::new(Assignment { table, mapping, profile: profile.into(), error: String::new() })))
 }
 
@@ -150,19 +164,76 @@ pub fn assign(db: &Mutex<Connection>, up: &Upload, form: &[(String, String)]) ->
     let table = Table::read(&up.data, get("sheet"))?;
     // another worksheet has other columns
     let new_sheet = !table.sheets.is_empty() && !get("header").is_empty() && get("header") != header_key(&table);
-    let mapping = if get("action") == "show" || new_sheet {
-        Mapping::guess(&table, &up.name)
+    let devices = db::backends(&db.lock().unwrap())?;
+    let mut mapping = if get("action") == "show" || new_sheet {
+        Mapping::guess(&table, &up.name, &devices)
     } else {
         Mapping::from_form(&table, form)
     };
+    if get("action") != "import" {
+        mapping.propose_device(&devices);
+    }
     let mut error = String::new();
     if get("action") == "import" && !new_sheet {
-        match mapping.records(&table).and_then(|r| finish(db, &up.name, &r, profile)) {
-            Ok(s) => return Ok(Step::Done(s)),
+        let result = if mapping.is_context() {
+            import_context(db, &table, &mapping).map(Step::Context)
+        } else {
+            mapping.records(&table).and_then(|r| finish(db, &up.name, &r, profile)).map(Step::Done)
+        };
+        match result {
+            Ok(step) => return Ok(step),
             Err(e) => error = format!("{e:#}"),
         }
     }
     Ok(Step::Assign(Box::new(Assignment { table, mapping, profile: profile.into(), error })))
+}
+
+/// Stores readings of a device or log entries. The device must be known, its
+/// calibration history determines the time resolution.
+pub fn import_context(db: &Mutex<Connection>, t: &Table, m: &Mapping) -> Result<ContextSummary> {
+    let (channels, notes) =
+        if m.layout == Layout::Log { (vec![], m.notes(t)?) } else { (m.channels(t)?, vec![]) };
+    let mut conn = db.lock().unwrap();
+    let known = db::backends(&conn)?;
+    let mut out = ContextSummary { notes: notes.len(), ..Default::default() };
+    for b in channels.iter().map(|c| &c.backend).chain(notes.iter().map(|n| &n.backend)) {
+        if !known.contains(b) {
+            if known.is_empty() {
+                bail!("import the calibration history of the device first, then its readings and log");
+            }
+            bail!("there is no calibration history of '{b}' yet; known devices: {}", known.join(", "));
+        }
+        if !out.backends.contains(b) {
+            out.backends.push(b.clone());
+        }
+    }
+    let mut binned = Vec::new();
+    for c in &channels {
+        match context::analyse(c, db::period(&conn, &c.backend)?.2) {
+            Some(b) => {
+                out.channels.push((b.name.clone(), b.changes.len()));
+                binned.push((c.backend.as_str(), b));
+            }
+            None => out.skipped.push(c.name.clone()),
+        }
+    }
+    if binned.is_empty() && notes.is_empty() {
+        bail!("no usable readings: every quantity needs values at five or more different times");
+    }
+    db::store_context(&mut conn, &binned, &notes)?;
+    Ok(out)
+}
+
+/// Import of readings or a log without a form (command line), as proposed by
+/// `Mapping::guess`.
+pub fn context_file(db: &Mutex<Connection>, up: &Upload, device: Option<&str>) -> Result<ContextSummary> {
+    let table = Table::read(&up.data, "")?;
+    let devices = device.map_or_else(|| db::backends(&db.lock().unwrap()), |d| Ok(vec![d.to_string()]))?;
+    let mapping = Mapping::guess(&table, &up.name, &devices);
+    if !mapping.is_context() {
+        bail!("this does not look like readings of a device or a log; upload it in the web interface to assign the columns");
+    }
+    import_context(db, &table, &mapping)
 }
 
 /// Tells whether a form belongs to the columns of this table.
@@ -241,6 +312,33 @@ mod tests {
         let Step::Done(s) = start(&db, &up, "auto").unwrap() else { panic!() };
         assert_eq!(s.warnings.len(), 1);
         let Step::Assign(a) = assign(&db, &up, &form(&[("action", "show")])).unwrap() else { panic!() };
-        assert!(a.mapping.long && a.mapping.choices["t1"].unit == "us");
+        assert!(a.mapping.layout == Layout::Long && a.mapping.choices["t1"].unit == "us");
+    }
+
+    #[test]
+    fn context_needs_a_known_device() {
+        let db = Mutex::new(db::open_in_memory().unwrap());
+        let up = |name: &str, s: String| Upload { name: name.into(), data: s.into_bytes() };
+        let mut temps = "time,MXC (mK)\n".to_string();
+        let mut cal = "backend,calibrated_at,qubit,param,value\n".to_string();
+        for d in 0..60 {
+            let day = format!("2026-{:02}-{:02}", 1 + d / 28, 1 + d % 28);
+            temps += &format!("{day}T06:00:00,{}\n", if d < 30 { 10.0 } else { 13.0 } + 0.1 * (d % 3) as f64);
+            cal += &format!("fez,{day},0,t1,{}\n", 1e-4 * (1.0 + 0.01 * (d % 5) as f64));
+        }
+        let temps = up("t.csv", temps);
+        assert!(context_file(&db, &temps, None).unwrap_err().to_string().contains("calibration history of the device first"));
+        assert!(matches!(start(&db, &up("c.csv", cal.clone()), "auto").unwrap(), Step::Done(_)));
+        assert!(context_file(&db, &temps, Some("other")).unwrap_err().to_string().contains("known devices: fez"));
+        let s = context_file(&db, &temps, None).unwrap();
+        assert_eq!((s.backends, s.channels), (vec!["fez".to_string()], vec![("MXC".to_string(), 1)]));
+        let log = up("l.csv", "date,what\n2026-02-03,Compressor restarted\n2026-01-05,Update\n".into());
+        assert_eq!(context_file(&db, &log, None).unwrap().notes, 2);
+        assert_eq!(context_file(&db, &log, None).unwrap().notes, 2);
+        // kept when the calibration history is imported again; no duplicates
+        assert!(matches!(start(&db, &up("c.csv", cal), "auto").unwrap(), Step::Done(_)));
+        let conn = db.lock().unwrap();
+        assert_eq!(db::channels(&conn, "fez").unwrap()[0].changes.len(), 1);
+        assert_eq!(db::notes(&conn, "fez").unwrap().len(), 2);
     }
 }

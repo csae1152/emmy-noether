@@ -12,6 +12,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
 use crate::analysis::{fmt_time, Event, SeriesResult};
+use crate::context::{Binned, Note};
 use crate::profiles::{Direction, ParamSpec, Transform};
 
 /// Bumped whenever the schema changes; older databases are rebuilt (re-import needed).
@@ -65,6 +66,12 @@ fn init(conn: Connection, name: &str) -> Result<Connection> {
          CREATE TABLE IF NOT EXISTS imports (
             id INTEGER PRIMARY KEY, file TEXT NOT NULL, imported_at TEXT NOT NULL, profile TEXT NOT NULL,
             backends TEXT NOT NULL, n_series INTEGER NOT NULL, n_events INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS channels (
+            backend TEXT NOT NULL, name TEXT NOT NULL, data_json TEXT NOT NULL,
+            PRIMARY KEY(backend, name));
+         CREATE TABLE IF NOT EXISTS notes (
+            backend TEXT NOT NULL, time TEXT NOT NULL, text TEXT NOT NULL,
+            PRIMARY KEY(backend, time, text));
          PRAGMA user_version = {SCHEMA_VERSION};"
     ))?;
     Ok(conn)
@@ -150,6 +157,50 @@ pub fn store(
     )?;
     tx.commit()?;
     Ok(())
+}
+
+/// Adds readings (replacing channels of the same name) and log entries.
+pub fn store_context(conn: &mut Connection, channels: &[(&str, Binned)], notes: &[Note]) -> Result<()> {
+    let tx = conn.transaction()?;
+    for (backend, c) in channels {
+        tx.execute(
+            "INSERT OR REPLACE INTO channels (backend, name, data_json) VALUES (?1, ?2, ?3)",
+            params![backend, c.name, serde_json::to_string(c)?],
+        )?;
+    }
+    for n in notes {
+        tx.execute(
+            "INSERT OR IGNORE INTO notes (backend, time, text) VALUES (?1, ?2, ?3)",
+            params![n.backend, n.time.to_rfc3339(), n.text],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn channels(conn: &Connection, backend: &str) -> Result<Vec<Binned>> {
+    let mut st = conn.prepare("SELECT data_json FROM channels WHERE backend = ?1 ORDER BY rowid")?;
+    let rows = st.query_map([backend], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.iter().map(|j| Ok(serde_json::from_str(j)?)).collect()
+}
+
+pub fn notes(conn: &Connection, backend: &str) -> Result<Vec<Note>> {
+    let mut st = conn.prepare("SELECT time, text FROM notes WHERE backend = ?1 ORDER BY time")?;
+    let rows = st
+        .query_map([backend], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.into_iter()
+        .map(|(t, text)| Ok(Note { backend: backend.into(), time: DateTime::parse_from_rfc3339(&t)?.with_timezone(&Utc), text }))
+        .collect()
+}
+
+/// First and last calibration of a device and its time resolution in seconds.
+pub fn period(conn: &Connection, backend: &str) -> Result<(DateTime<Utc>, DateTime<Utc>, i64)> {
+    let spans = series_span(conn, backend)?;
+    let step = spans.iter().map(|s| s.1).min().unwrap_or(86_400);
+    let first = spans.iter().map(|s| s.0).min().unwrap_or_default();
+    let last = spans.iter().map(|(t, st, n)| *t + Duration::seconds(st * (n - 1))).max().unwrap_or_default();
+    Ok((first, last, step))
 }
 
 // ---------------------------------------------------------------------------
@@ -241,10 +292,7 @@ fn series_span(conn: &Connection, backend: &str) -> Result<Vec<(DateTime<Utc>, i
 
 pub fn summary(conn: &Connection, backend: &str) -> Result<BackendSummary> {
     let n_qubits: i64 = conn.query_row("SELECT COUNT(DISTINCT qubit) FROM series WHERE backend = ?1", [backend], |r| r.get(0))?;
-    let spans = series_span(conn, backend)?;
-    let step_s = spans.iter().map(|s| s.1).min().unwrap_or(86_400);
-    let first = spans.iter().map(|s| s.0).min().unwrap_or_default();
-    let last = spans.iter().map(|(t, st, n)| *t + Duration::seconds(st * (n - 1))).max().unwrap_or_default();
+    let (first, last, step_s) = period(conn, backend)?;
     let mut st = conn.prepare("SELECT status, COUNT(*) FROM series WHERE backend = ?1 GROUP BY status ORDER BY COUNT(*) DESC")?;
     let status_counts = st
         .query_map([backend], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?

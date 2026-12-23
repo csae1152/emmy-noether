@@ -6,12 +6,19 @@
 //! - one row per value: columns for quantity and value (the standard format)
 //! - one row per qubit and time: one column per quantity
 //! - one row per time: one column per quantity and qubit ("T1 Q0", "T1 Q1", ...)
+//!
+//! Without a qubit the values belong to the whole device (cryostat, laser,
+//! electronics); a list of dates and texts is a log. Both are context for the
+//! calibration data, see `context.rs`.
 
 use std::collections::HashMap;
 
 use anyhow::{bail, Context, Result};
 
+use chrono::{DateTime, Utc};
+
 use crate::analysis::Record;
+use crate::context::{Channel, Note};
 use crate::profiles::{ParamSpec, Profile, BUILTIN};
 use crate::table::{parse_qubit, Table, TimeFormat};
 
@@ -85,6 +92,18 @@ pub enum QubitFrom {
     Column(usize),
     /// Part of the column names ("T1 Q0").
     Names,
+    /// None: readings of the whole device.
+    Device,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    /// One column per quantity.
+    Wide,
+    /// One row per value (quantity and value columns).
+    Long,
+    /// List of dates and texts.
+    Log,
 }
 
 /// What happens to one quantity of the file.
@@ -125,15 +144,18 @@ pub struct Choice {
 /// Assignment of the columns, as shown in and read from the form.
 #[derive(Debug, Clone)]
 pub struct Mapping {
-    /// One row per value (quantity and value columns).
-    pub long: bool,
+    pub layout: Layout,
     /// Column with the device name; `None`: `device_name` for the whole file.
     pub device: Option<usize>,
     pub device_name: String,
     pub time: Option<usize>,
+    /// Time of day, if it is not in the time column.
+    pub clock: Option<usize>,
     pub qubit: Option<QubitFrom>,
     pub param: Option<usize>,
     pub value: Option<usize>,
+    /// Text column of a log.
+    pub text: Option<usize>,
     /// By source key.
     pub choices: HashMap<String, Choice>,
 }
@@ -222,6 +244,34 @@ fn identifier(name: &str) -> String {
     w.join("_")
 }
 
+/// Name and unit of a column: "MXC temperature (mK)" → "MXC temperature", "mK".
+/// The unit of a device reading is free text, so it has to be marked as one.
+fn split_unit(name: &str) -> (String, String) {
+    let name = name.trim();
+    for (open, close) in [('(', ')'), ('[', ']')] {
+        if let Some((a, b)) = name.strip_suffix(close).and_then(|s| s.rsplit_once(open)) {
+            if !a.trim().is_empty() && b.chars().count() <= 12 {
+                return (a.trim().into(), b.trim().into());
+            }
+        }
+    }
+    let last = name.rsplit(['_', ' ']).next().unwrap_or("");
+    let units = ["mK", "K", "°C", "mbar", "bar", "hPa", "Pa", "mW", "µW", "uW", "W", "dBm", "V", "mV", "A", "mA", "Hz", "kHz", "MHz", "GHz", "%"];
+    if last.len() < name.len() && units.contains(&last) {
+        let rest = name[..name.len() - last.len()].trim_end_matches(['_', ' ']);
+        return (rest.into(), last.into());
+    }
+    (name.into(), String::new())
+}
+
+/// "06:00", "6:00:00", "6:00 PM"
+fn is_clock(s: &str) -> bool {
+    let s = s.trim().to_ascii_uppercase();
+    let s = s.trim_end_matches(" AM").trim_end_matches(" PM");
+    let p: Vec<&str> = s.split(':').collect();
+    (2..=3).contains(&p.len()) && p[0].len() <= 2 && p.iter().all(|x| !x.is_empty() && x.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+}
+
 fn known_name(id: &str, known: &[ParamSpec]) -> Option<String> {
     let synonym = match id {
         "t1_time" | "relaxation_time" | "t1_relaxation" | "t1_mean" => "t1",
@@ -258,20 +308,23 @@ impl Mapping {
         let idx = STANDARD.map(|c| t.header.iter().position(|h| h.trim().eq_ignore_ascii_case(c)));
         let [Some(device), Some(time), Some(qubit), Some(param), Some(value)] = idx else { return None };
         Some(Mapping {
-            long: true,
+            layout: Layout::Long,
             device: Some(device),
             device_name: String::new(),
             time: Some(time),
+            clock: None,
             qubit: Some(QubitFrom::Column(qubit)),
             param: Some(param),
             value: Some(value),
+            text: None,
             choices: HashMap::new(),
         })
     }
 
     /// Best guess from column names and contents. `file`: name of the file,
-    /// proposed as device name if no column has one.
-    pub fn guess(t: &Table, file: &str) -> Mapping {
+    /// proposed as device name if no column has one. `devices`: known devices,
+    /// to which readings without qubits can belong.
+    pub fn guess(t: &Table, file: &str, devices: &[String]) -> Mapping {
         let names: Vec<String> = t.header.iter().map(|h| identifier(h)).collect();
         let probe = |c: usize| (0..t.rows.len().min(PROBE)).map(move |r| t.cell(r, c));
         let find = |list: &[&str], ok: &dyn Fn(usize) -> bool| {
@@ -298,29 +351,75 @@ impl Mapping {
         let qubit = find(&["qubit", "qubit_id", "qubit_index", "qubit_number", "q", "ion", "ion_index", "atom", "site", "qubits"], &is_qubit)
             .map(QubitFrom::Column)
             .or_else(|| (t.header.iter().filter(|h| split_qubit(h).is_some()).count() > 0).then_some(QubitFrom::Names));
-        let param = find(&["param", "parameter", "quantity", "metric", "name", "property", "measurement", "variable", "grosse", "größe"], &any);
+        let param = find(&["param", "parameter", "quantity", "metric", "channel", "sensor", "kanal", "name", "property", "measurement", "variable", "grosse", "größe"], &any);
         let value = find(&["value", "val", "wert", "result", "messwert"], &any);
         let long = param.is_some() && value.is_some();
+        let clock = time.filter(|c| probe(*c).any(|s| !s.is_empty() && !s.contains(':') || s.ends_with("T00:00:00"))).and_then(|date| {
+            (0..names.len()).find(|c| {
+                let filled = probe(*c).filter(|s| !s.is_empty()).count();
+                *c != date && filled > 0 && probe(*c).filter(|s| is_clock(s)).count() * 10 >= filled * 9
+            })
+        });
         let stem = file.rsplit(['/', '\\']).next().unwrap_or(file).split('.').next().unwrap_or("").trim();
         let mut m = Mapping {
-            long,
+            layout: if long { Layout::Long } else { Layout::Wide },
             device,
             device_name: if stem.is_empty() { "my_device".into() } else { stem.into() },
             time,
+            clock,
             qubit,
             param: param.filter(|_| long),
             value: value.filter(|_| long),
+            text: None,
             choices: HashMap::new(),
         };
+        if m.qubit.is_none() && time.is_some() {
+            let known = known_params();
+            let sources = m.sources(t);
+            if sources.iter().any(|s| known_name(&identifier(&s.key), &known).is_some()) {
+                // calibration values: the qubit column just was not recognised
+            } else if sources.iter().any(|s| !s.text) {
+                m.qubit = Some(QubitFrom::Device);
+            } else {
+                m.layout = Layout::Log;
+                m.text = m.guess_text(t);
+            }
+            m.propose_device(devices);
+        }
         m.fill_choices(t);
         m
+    }
+
+    /// Column with the longest texts.
+    fn guess_text(&self, t: &Table) -> Option<usize> {
+        let length = |c: usize| (0..t.rows.len().min(PROBE)).map(|r| t.cell(r, c).len()).sum::<usize>();
+        (0..t.header.len()).filter(|c| ![self.device, self.time, self.clock].contains(&Some(*c))).max_by_key(|c| length(*c)).filter(|c| length(*c) > 0)
+    }
+
+    /// Readings and log entries belong to a device that is already known.
+    pub fn propose_device(&mut self, devices: &[String]) {
+        if self.is_context() && !devices.contains(&self.device_name) {
+            if let [only] = devices {
+                self.device_name = only.clone();
+            } else if !devices.is_empty() {
+                self.device_name.clear();
+            }
+        }
+    }
+
+    /// Not calibration values of qubits, but readings of the device or a log.
+    pub fn is_context(&self) -> bool {
+        self.layout == Layout::Log || self.qubit == Some(QubitFrom::Device)
     }
 
     /// The quantities of the file under the current structure.
     pub fn sources(&self, t: &Table) -> Vec<Source> {
         let mut out: Vec<Source> = Vec::new();
         let mut index: HashMap<String, usize> = HashMap::new();
-        if self.long {
+        if self.layout == Layout::Log {
+            return out;
+        }
+        if self.layout == Layout::Long {
             let (Some(p), Some(v)) = (self.param, self.value) else { return out };
             let mut cells: Vec<Vec<usize>> = Vec::new();
             for r in 0..t.rows.len() {
@@ -342,7 +441,7 @@ impl Mapping {
             }
         } else {
             for (c, h) in t.header.iter().enumerate() {
-                if Some(c) == self.device || Some(c) == self.time || self.qubit == Some(QubitFrom::Column(c)) || h.is_empty() {
+                if [self.device, self.time, self.clock].contains(&Some(c)) || self.qubit == Some(QubitFrom::Column(c)) || h.is_empty() {
                     continue;
                 }
                 let (qubit, key) = match self.qubit {
@@ -374,6 +473,15 @@ impl Mapping {
     pub fn fill_choices(&mut self, t: &Table) {
         let known = known_params();
         let sources = self.sources(t);
+        if self.qubit == Some(QubitFrom::Device) {
+            for s in sources {
+                self.choices.entry(s.key.clone()).or_insert_with(|| {
+                    let to = if s.text { Target::Ignore } else { Target::Keep };
+                    Choice { to, unit: split_unit(&s.key).1, guessed: false }
+                });
+            }
+            return;
+        }
         let names: Vec<Option<String>> = sources.iter().map(|s| known_name(&identifier(&s.key), &known)).collect();
         let profile = Profile::detect(names.iter().flatten().map(String::as_str));
         let mut used: Vec<String> = Vec::new();
@@ -384,7 +492,7 @@ impl Mapping {
             let name = name.filter(|n| !used.contains(n) && !s.text);
             let to = match &name {
                 Some(n) => Target::Param(n.clone()),
-                None if self.long && !s.text => Target::Keep,
+                None if self.layout == Layout::Long && !s.text => Target::Keep,
                 None => Target::Ignore,
             };
             let spec = name.as_ref().and_then(|n| profile.spec(n).or_else(|| known.iter().find(|p| p.name == *n)));
@@ -426,28 +534,143 @@ impl Mapping {
             }
         }
         let mut m = Mapping {
-            long: get("layout") == "long",
+            layout: match get("layout") {
+                "long" => Layout::Long,
+                "log" => Layout::Log,
+                _ => Layout::Wide,
+            },
             device: col("device"),
             device_name: get("device_name").trim().into(),
             time: col("time"),
-            qubit: if get("qubit") == "names" { Some(QubitFrom::Names) } else { col("qubit").map(QubitFrom::Column) },
+            clock: col("clock"),
+            qubit: match get("qubit") {
+                "names" => Some(QubitFrom::Names),
+                "device" => Some(QubitFrom::Device),
+                _ => col("qubit").map(QubitFrom::Column),
+            },
             param: col("param"),
             value: col("value"),
+            text: col("text"),
             choices,
         };
+        if m.layout == Layout::Log && m.text.is_none() {
+            m.text = m.guess_text(t);
+        }
+        // unit names of readings are free text, those of calibration values are not
+        let units_ok = |c: &Choice| m.qubit == Some(QubitFrom::Device) || find_unit(&c.unit).is_some();
+        if !m.choices.values().all(units_ok) {
+            m.choices.clear();
+        }
         m.fill_choices(t);
         m
     }
 
-    /// Applies the assignment.
-    pub fn records(&self, t: &Table) -> Result<Vec<Record>> {
-        let standard = self.choices.is_empty();
-        let time = self.time.context("choose the column with the calibration time")?;
-        let qubit_from = self.qubit.context("choose where the qubit number is")?;
-        if self.long && (self.param.is_none() || self.value.is_none()) {
+    /// Time stamps of all rows and their notation.
+    fn stamps(&self, t: &Table) -> Result<(Vec<String>, TimeFormat)> {
+        let time = self.time.context("choose the column with the time")?;
+        let stamps: Vec<String> = (0..t.rows.len())
+            .map(|r| {
+                let date = t.cell(r, time);
+                match self.clock.map(|c| t.cell(r, c)).filter(|c| !c.is_empty()) {
+                    Some(clock) => format!("{} {clock}", date.strip_suffix("T00:00:00").unwrap_or(date)),
+                    None => date.to_string(),
+                }
+            })
+            .collect();
+        let format = TimeFormat::detect(stamps.iter().map(String::as_str))?;
+        Ok((stamps, format))
+    }
+
+    fn parse_stamp(&self, t: &Table, r: usize, stamps: &[String], format: TimeFormat) -> Result<DateTime<Utc>> {
+        format.parse(&stamps[r]).with_context(|| {
+            let name = self.time.map_or("time", |c| &t.header[c]);
+            format!("line {}: {name} '{}' is not a date like 2026-01-31 or 2026-01-31T06:00:00Z", t.lines[r], stamps[r])
+        })
+    }
+
+    fn device_of<'a>(&'a self, t: &'a Table, r: usize) -> Result<&'a str> {
+        let name = self.device.map_or(self.device_name.as_str(), |c| t.cell(r, c));
+        if name.is_empty() {
+            match self.device {
+                Some(c) => bail!("line {}: '{}' must not be empty", t.lines[r], t.header[c]),
+                None => bail!("enter the name of the device"),
+            }
+        }
+        Ok(name)
+    }
+
+    /// Readings of the whole device, by device and channel.
+    pub fn channels(&self, t: &Table) -> Result<Vec<Channel>> {
+        let (stamps, format) = self.stamps(t)?;
+        if self.layout == Layout::Long && (self.param.is_none() || self.value.is_none()) {
             bail!("choose the columns with quantity and value");
         }
-        if self.long && qubit_from == QubitFrom::Names {
+        let sources: Vec<Source> = self
+            .sources(t)
+            .into_iter()
+            .filter(|s| self.choices.get(&s.key).is_some_and(|c| c.to != Target::Ignore))
+            .collect();
+        if sources.is_empty() {
+            bail!("choose at least one quantity");
+        }
+        if sources.len() > MAX_SOURCES {
+            bail!("the file seems to have {} different quantities; please check the assignment", sources.len());
+        }
+        let mut out: Vec<Channel> = Vec::new();
+        let mut index: HashMap<(String, usize), usize> = HashMap::new();
+        for r in 0..t.rows.len() {
+            for (i, s) in sources.iter().enumerate() {
+                if self.param.is_some_and(|p| self.layout == Layout::Long && t.cell(r, p) != s.key) {
+                    continue;
+                }
+                let cell = t.cell(r, s.cols[0].1);
+                let number = t.number(cell).map_err(|_| anyhow::anyhow!("line {}: value '{cell}' ({}) is not a number", t.lines[r], s.key))?;
+                let Some(v) = number else { continue };
+                let backend = self.device_of(t, r)?.to_string();
+                let time = self.parse_stamp(t, r, &stamps, format)?;
+                let k = *index.entry((backend.clone(), i)).or_insert_with(|| {
+                    let name = split_unit(&s.key).0;
+                    out.push(Channel { backend, name, unit: self.choices[&s.key].unit.trim().to_string(), points: Vec::new() });
+                    out.len() - 1
+                });
+                out[k].points.push((time, v));
+            }
+        }
+        for (i, a) in out.iter().enumerate() {
+            if out[..i].iter().any(|b| b.backend == a.backend && b.name == a.name) {
+                bail!("'{}' occurs twice in the file; ignore one of the columns", a.name);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Entries of a log.
+    pub fn notes(&self, t: &Table) -> Result<Vec<Note>> {
+        let (stamps, format) = self.stamps(t)?;
+        let text = self.text.context("choose the column with the text")?;
+        let mut out = Vec::new();
+        for r in (0..t.rows.len()).filter(|r| !t.cell(*r, text).is_empty()) {
+            out.push(Note {
+                backend: self.device_of(t, r)?.into(),
+                time: self.parse_stamp(t, r, &stamps, format)?,
+                text: t.cell(r, text).into(),
+            });
+        }
+        if out.is_empty() {
+            bail!("the file contains no entries");
+        }
+        Ok(out)
+    }
+
+    /// Applies the assignment to calibration values of qubits.
+    pub fn records(&self, t: &Table) -> Result<Vec<Record>> {
+        let standard = self.choices.is_empty();
+        self.time.context("choose the column with the calibration time")?;
+        let qubit_from = self.qubit.context("choose where the qubit number is")?;
+        if self.layout == Layout::Long && (self.param.is_none() || self.value.is_none()) {
+            bail!("choose the columns with quantity and value");
+        }
+        if self.layout == Layout::Long && qubit_from == QubitFrom::Names {
             bail!("with one row per value, the qubit number has to be in a column of its own");
         }
         if self.device.is_none() && self.device_name.is_empty() {
@@ -490,14 +713,13 @@ impl Mapping {
             bail!("{}", if standard { "the file contains no calibration values" } else { "assign at least one quantity" });
         }
 
-        let format = TimeFormat::detect((0..t.rows.len()).map(|r| t.cell(r, time)))?;
-        let time_name = &t.header[time];
+        let (stamps, format) = self.stamps(t)?;
         let mut out = Vec::new();
         for r in 0..t.rows.len() {
             let line = t.lines[r];
             // cells of this row that carry a value
             let mut cells: Vec<(&(String, f64), Option<i64>, &str)> = Vec::new();
-            if self.long {
+            if self.layout == Layout::Long {
                 let key = t.cell(r, self.param.unwrap());
                 let cell = t.cell(r, self.value.unwrap());
                 if key.is_empty() && !cell.is_empty() {
@@ -517,17 +739,10 @@ impl Mapping {
             if cells.is_empty() {
                 continue;
             }
-            let backend = self.device.map_or(self.device_name.as_str(), |c| t.cell(r, c));
-            if backend.is_empty() {
-                bail!("line {line}: '{}' must not be empty", self.device.map_or("device", |c| &t.header[c]));
-            }
-            let stamp = t.cell(r, time);
-            let when = format
-                .parse(stamp)
-                .with_context(|| format!("line {line}: {time_name} '{stamp}' is not a date like 2026-01-31 or 2026-01-31T06:00:00Z"))?
-                .to_rfc3339();
+            let backend = self.device_of(t, r)?;
+            let when = self.parse_stamp(t, r, &stamps, format)?.to_rfc3339();
             let row_qubit = match qubit_from {
-                QubitFrom::Names => None,
+                QubitFrom::Names | QubitFrom::Device => None,
                 QubitFrom::Column(c) => {
                     let s = t.cell(r, c);
                     Some(parse_qubit(s).with_context(|| format!("line {line}: {} '{s}' is not a qubit number", t.header[c]))?)
@@ -609,8 +824,8 @@ mod tests {
              fez,2026-02-01 06:00:00+00:00,0,175.5,,4.9,1.4e-2,2.6e-4,0_1:0.004,Yes\n",
         );
         assert!(Mapping::standard(&t).is_none());
-        let m = Mapping::guess(&t, "x.csv");
-        assert!(!m.long);
+        let m = Mapping::guess(&t, "x.csv", &[]);
+        assert!(m.layout == Layout::Wide);
         let to: Vec<_> = m.sources(&t).iter().map(|s| m.choices[&s.key].to.as_str().to_string()).collect();
         assert_eq!(to, ["t1", "t2", "frequency", "readout_error", "sx_error", "", ""]);
         let r = m.records(&t).unwrap();
@@ -623,7 +838,7 @@ mod tests {
     #[test]
     fn one_row_per_time() {
         let t = table("Datum;T1 Q0 (µs);T1 Q1 (µs);q0_readout_error_pct;q1_readout_error_pct;Temperatur\n31.01.2026 06:00;50,5;60;1,2;1,3;10\n01.02.2026 06:00;51;61;1,2;1,3;10\n");
-        let m = Mapping::guess(&t, "C:\\daten\\Lab 3.csv");
+        let m = Mapping::guess(&t, "C:\\daten\\Lab 3.csv", &[]);
         assert_eq!(m.qubit, Some(QubitFrom::Names));
         assert_eq!(m.device_name, "Lab 3");
         let r = m.records(&t).unwrap();
@@ -636,8 +851,8 @@ mod tests {
     #[test]
     fn one_row_per_value_with_other_names() {
         let t = table("device,timestamp,qubit,metric,value\nlab,1769839200,Q1,T1,80\nlab,1769839200,Q1,anharmonicity,-0.33\nlab,1769925600,Q1,T1,82\n");
-        let mut m = Mapping::guess(&t, "x.csv");
-        assert!(m.long);
+        let mut m = Mapping::guess(&t, "x.csv", &[]);
+        assert!(m.layout == Layout::Long);
         // no unit in the name: 80 can only be microseconds, but the user should check
         assert_eq!(m.choices["T1"], Choice { to: Target::Param("t1".into()), unit: "us".into(), guessed: true });
         assert_eq!(m.choices["anharmonicity"].to, Target::Keep);
@@ -676,5 +891,44 @@ mod tests {
         assert_eq!(split_qubit("T1"), None);
         assert_eq!(split_qubit("quality 3"), None);
         assert_eq!(split_qubit("Q3"), None, "no quantity left");
+    }
+
+    #[test]
+    fn cryostat_readings() {
+        let dev = ["fez".to_string()];
+        let t = table("Date;Time;MXC temperature (mK);P1_mbar;Status\n31.01.2026;06:00:00;10,5;1e-5;ok\n31.01.2026;07:00:00;;2e-5;ok\n");
+        let m = Mapping::guess(&t, "fridge.csv", &dev);
+        assert!(m.is_context() && m.qubit == Some(QubitFrom::Device) && m.clock == Some(1));
+        assert_eq!(m.device_name, "fez");
+        let c = m.channels(&t).unwrap();
+        let names: Vec<_> = c.iter().map(|c| (c.name.as_str(), c.unit.as_str(), c.points.len())).collect();
+        assert_eq!(names, [("MXC temperature", "mK", 1), ("P1", "mbar", 2)]);
+        assert_eq!(c[1].points[1].0.to_rfc3339(), "2026-01-31T07:00:00+00:00");
+        // one row per value
+        let t = table("device,time,channel,value\nfez,2026-01-31T06:00:00Z,Lab (°C),21.5\nfez,2026-01-31T06:00:00Z,Door,1\n");
+        let m = Mapping::guess(&t, "x.csv", &dev);
+        let c = m.channels(&t).unwrap();
+        assert_eq!((c.len(), c[0].unit.as_str(), c[0].backend.as_str()), (2, "°C", "fez"));
+        // several devices known: the user has to say which one
+        let two = ["a".to_string(), "b".to_string()];
+        let t = table("time,Lab (°C)\n2026-01-31T06:00:00Z,21.5\n");
+        assert!(Mapping::guess(&t, "x.csv", &two).channels(&t).unwrap_err().to_string().contains("name of the device"));
+    }
+
+    #[test]
+    fn log_entries() {
+        let t = table("Datum,Wer,Ereignis\n2026-01-31,HS,Laser serviced\n2026-02-03,HS,\n2026-02-05,HS,Cooldown\n");
+        let m = Mapping::guess(&t, "log.csv", &["ion".into()]);
+        assert_eq!((m.layout, m.text), (Layout::Log, Some(2)));
+        let n = m.notes(&t).unwrap();
+        assert_eq!(n.len(), 2);
+        assert_eq!((n[0].backend.as_str(), n[0].text.as_str()), ("ion", "Laser serviced"));
+    }
+
+    #[test]
+    fn calibration_without_known_qubit_column_is_not_context() {
+        let t = table("date,number,T1 (us)\n2026-01-31,0,80\n");
+        let m = Mapping::guess(&t, "x.csv", &["dev".into()]);
+        assert!(!m.is_context() && m.qubit.is_none());
     }
 }
