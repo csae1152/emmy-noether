@@ -14,6 +14,7 @@ on:
       - "benchmarks/stage1/make_demo_data.py"
       - "benchmarks/stage1/make_demo_data_ion.py"
       - "benchmarks/stage1/make_demo_context.py"
+      - "benchmarks/stage1/make_demo_data_flawed.py"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -50,6 +51,7 @@ jobs:
           python benchmarks/stage1/make_demo_data.py --out demo.csv
           python benchmarks/stage1/make_demo_data_ion.py --out demo_ion.csv
           python benchmarks/stage1/make_demo_context.py --out context
+          python benchmarks/stage1/make_demo_data_flawed.py --out demo_flawed.csv
 
       - uses: taiki-e/install-action@v2
         with:
@@ -65,6 +67,7 @@ jobs:
           cargo build --release -p emmy-noether-server
           ./target/release/emmy-noether --db demo.db import demo.csv
           ./target/release/emmy-noether --db demo.db import demo_ion.csv --profile trapped-ion
+          ./target/release/emmy-noether --db demo.db import demo_flawed.csv
           for f in cryostat cryostat_log; do
             ./target/release/emmy-noether --db demo.db import-context context/$f.csv --device demo_backend
           done

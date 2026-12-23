@@ -59,12 +59,14 @@ pub fn router(conn: Connection, auth: Option<Auth>) -> Router {
     let mut r = Router::new()
         .route("/", get(overview))
         .route("/events", get(events_page))
+        .route("/audit", get(audit_page))
         .route("/qubit/{backend}/{qubit}", get(qubit_page))
         .route("/import", get(import_page).post(import_upload).layer(DefaultBodyLimit::max(MAX_UPLOAD)))
         .route("/import/assign", get(import_page).post(import_assign))
         .route("/health", get(|| async { launch::HEALTH }))
         .route("/api/heatmap", get(api_heatmap))
         .route("/api/events", get(api_events))
+        .route("/api/audit", get(api_audit))
         .route("/api/qubit/{backend}/{qubit}", get(api_qubit))
         .route("/static/{file}", get(static_file));
     if login {
@@ -126,6 +128,14 @@ async fn overview(State(st): State<AppState>, Query(q): Query<BackendQuery>) -> 
     match pick_backend(&conn, q.backend)? {
         None => page(&st, views::empty(L, "")),
         Some(b) => page(&st, views::overview(&conn, L, "", &b, q.param.as_deref())?),
+    }
+}
+
+async fn audit_page(State(st): State<AppState>, Query(q): Query<BackendQuery>) -> Res<Html<String>> {
+    let conn = st.db.lock().unwrap();
+    match pick_backend(&conn, q.backend)? {
+        None => page(&st, views::empty(L, "")),
+        Some(b) => page(&st, views::audit(&conn, L, "", &b)?),
     }
 }
 
@@ -267,6 +277,14 @@ async fn api_heatmap(State(db): State<Db>, Query(q): Query<BackendQuery>) -> Res
     Ok(Json(db::heatmap(&conn, &backend, &param)?))
 }
 
+async fn api_audit(State(db): State<Db>, Query(q): Query<BackendQuery>) -> Res<Response> {
+    let a = db::audit(&db.lock().unwrap(), &q.backend.unwrap_or_default())?;
+    Ok(match a {
+        Some(a) => ([(header::CONTENT_TYPE, "application/json")], serde_json::to_string_pretty(&a)?).into_response(),
+        None => (StatusCode::NOT_FOUND, "no audit for this device").into_response(),
+    })
+}
+
 async fn api_events(State(db): State<Db>, Query(q): Query<BackendQuery>) -> Res<Json<views::EventsData>> {
     let conn = db.lock().unwrap();
     Ok(Json(views::events_data(&conn, &q.backend.unwrap_or_default())?))
@@ -400,6 +418,13 @@ pub(crate) mod tests {
         let (s, body) = upload(csv.clone(), "auto", "same-origin").await;
         assert_eq!(s, StatusCode::OK, "{body}");
         assert!(body.contains("Import finished") && body.contains("trapped-ion") && body.contains("Open ion_lab"));
+        assert!(body.contains("href=\"/audit?backend=ion_lab\""));
+        let (s, audit) = get(app.clone(), "/audit?backend=ion_lab").await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(audit.contains("Data audit: ion_lab") && audit.contains("&lt;b&gt;lab.csv") || audit.contains("&#60;b&#62;lab.csv"));
+        let (s, json) = get(app.clone(), "/api/audit?backend=ion_lab").await;
+        assert!(s == StatusCode::OK && json.contains("emmy-noether-audit/1") && json.contains("result_sha256"));
+        assert_eq!(get(app.clone(), "/api/audit?backend=nope").await.0, StatusCode::NOT_FOUND);
         assert!(!body.contains("Earlier data replaced"));
         // other columns: assignment page first, then import
         let (s, body) = upload(csv.replace("backend;calibrated_at", "Machine;Zeit"), "auto", "same-origin").await;

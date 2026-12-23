@@ -565,6 +565,39 @@ impl Mapping {
         m
     }
 
+    /// The assignment in words, for the audit trail.
+    pub fn describe(&self, t: &Table) -> Vec<String> {
+        let name = |c: usize| format!("'{}'", t.header.get(c).map_or("", String::as_str));
+        let mut out = Vec::new();
+        if !t.sheet.is_empty() {
+            out.push(format!("worksheet: '{}'", t.sheet));
+        }
+        out.push(self.device.map_or_else(|| format!("device: {}", self.device_name), |c| format!("device: {}", name(c))));
+        if let Some(c) = self.time {
+            out.push(format!("time: {}", name(c)));
+        }
+        out.push(match self.qubit {
+            Some(QubitFrom::Column(c)) => format!("qubit: {}", name(c)),
+            Some(QubitFrom::Names) => "qubit: from the column names".into(),
+            _ => "qubit: none".into(),
+        });
+        if let (Layout::Long, Some(p), Some(v)) = (self.layout, self.param, self.value) {
+            out.push(format!("quantity: {}, value: {}", name(p), name(v)));
+        }
+        let mut keys: Vec<&String> = self.choices.keys().collect();
+        keys.sort_unstable();
+        for k in keys {
+            let c = &self.choices[k];
+            let unit = find_unit(&c.unit).map_or(c.unit.as_str(), |u| u.label);
+            match &c.to {
+                Target::Ignore => out.push(format!("'{k}' ignored")),
+                Target::Keep => out.push(format!("'{k}' as {}, unit: {unit}", identifier(k))),
+                Target::Param(p) => out.push(format!("'{k}' as {p}, unit: {unit}")),
+            }
+        }
+        out
+    }
+
     /// Time stamps of all rows and their notation.
     fn stamps(&self, t: &Table) -> Result<(Vec<String>, TimeFormat)> {
         let time = self.time.context("choose the column with the time")?;

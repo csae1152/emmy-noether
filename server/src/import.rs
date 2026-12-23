@@ -7,6 +7,7 @@ use rusqlite::Connection;
 
 use crate::analysis::{self, Record, Settings};
 use crate::db;
+use crate::audit::{self, Source};
 use crate::context;
 use crate::mapping::{Layout, Mapping, STANDARD};
 use crate::profiles::{ParamSpec, Profile};
@@ -34,6 +35,11 @@ pub struct Summary {
 /// Reads a file in the standard format: the columns backend, calibrated_at,
 /// qubit, param and value in any order, additional columns allowed.
 pub fn parse_file(data: &[u8]) -> Result<Vec<Record>> {
+    parse_described(data).map(|r| r.0)
+}
+
+/// The same with a description of how the columns were read.
+pub fn parse_described(data: &[u8]) -> Result<(Vec<Record>, Vec<String>)> {
     let t = Table::read(data, "")?;
     let m = Mapping::standard(&t).with_context(|| {
         let missing: Vec<&str> =
@@ -43,7 +49,7 @@ pub fn parse_file(data: &[u8]) -> Result<Vec<Record>> {
             missing.join(", ")
         )
     })?;
-    m.records(&t)
+    Ok((m.records(&t)?, m.describe(&t)))
 }
 
 /// Quantities whose typical value does not fit their unit.
@@ -70,7 +76,7 @@ fn unit_warnings(records: &[Record], specs: &[ParamSpec]) -> Vec<String> {
 
 /// Analyses the records and stores the result. The database is locked only
 /// while writing, so pages stay available during the analysis.
-pub fn run(db: &Mutex<Connection>, file: &str, records: &[Record], profile: &Profile, s: &Settings) -> Result<Summary> {
+pub fn run(db: &Mutex<Connection>, source: &Source, records: &[Record], profile: &Profile, s: &Settings) -> Result<Summary> {
     let (series, specs, unknown) = analysis::analyse_all(records, profile, s);
     if series.is_empty() {
         bail!("no series could be analysed: every qubit and quantity needs values from at least two calibration times");
@@ -85,9 +91,11 @@ pub fn run(db: &Mutex<Connection>, file: &str, records: &[Record], profile: &Pro
     skipped.dedup();
 
     let warnings = unit_warnings(records, &specs);
+    let audits = audit::audit(source, records, &series, &events, profile, s, chrono::Utc::now());
     let mut conn = db.lock().unwrap();
     let before = db::backends(&conn)?;
-    db::store(&mut conn, file, &profile.name, &specs, &series, &events)?;
+    db::store(&mut conn, &source.name, &profile.name, &specs, &series, &events)?;
+    db::store_audits(&mut conn, &audits)?;
     let sync = events.iter().filter(|e| e.synchronous).count();
     Ok(Summary {
         rows: records.len(),
@@ -135,13 +143,14 @@ pub enum Step {
     Assign(Box<Assignment>),
 }
 
-fn finish(db: &Mutex<Connection>, file: &str, records: &[Record], profile: &str) -> Result<Summary> {
+fn finish(db: &Mutex<Connection>, up: &Upload, t: &Table, m: &Mapping, profile: &str) -> Result<Summary> {
+    let records = &m.records(t)?;
     let profile = match profile {
         "auto" => Profile::detect(records.iter().map(|r| r.param.as_str())),
         // only built-in names: a form must not be able to read files of the server
         name => Profile::builtin(name).with_context(|| format!("unknown platform '{name}'"))?,
     };
-    run(db, file, records, &profile, &Settings::default())
+    run(db, &Source::new(&up.name, &up.data, m.describe(t)), records, &profile, &Settings::default())
 }
 
 /// First step after an upload: imports files in the standard format, proposes
@@ -149,7 +158,7 @@ fn finish(db: &Mutex<Connection>, file: &str, records: &[Record], profile: &str)
 pub fn start(db: &Mutex<Connection>, up: &Upload, profile: &str) -> Result<Step> {
     let table = Table::read(&up.data, "")?;
     if let Some(m) = Mapping::standard(&table) {
-        return Ok(Step::Done(finish(db, &up.name, &m.records(&table)?, profile)?));
+        return Ok(Step::Done(finish(db, up, &table, &m, profile)?));
     }
     let devices = db::backends(&db.lock().unwrap())?;
     let mapping = Mapping::guess(&table, &up.name, &devices);
@@ -178,7 +187,7 @@ pub fn assign(db: &Mutex<Connection>, up: &Upload, form: &[(String, String)]) ->
         let result = if mapping.is_context() {
             import_context(db, &table, &mapping).map(Step::Context)
         } else {
-            mapping.records(&table).and_then(|r| finish(db, &up.name, &r, profile)).map(Step::Done)
+            finish(db, up, &table, &mapping, profile).map(Step::Done)
         };
         match result {
             Ok(step) => return Ok(step),

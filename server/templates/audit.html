@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block title %}Data audit · {{ device }}{% endblock %}
+{% block content %}
+{% if let Some(a) = report %}
+<div class="audit-head">
+  <div><h1>Data audit: {{ device }}</h1>
+  <p class="caption">Rates the calibration history, not the qubits: is it complete and long enough for conclusions, and what can the
+    shift detection find in it?</p></div>
+  {% if !data_href.is_empty() %}<p class="import-links no-print"><button type="button" class="btn-secondary" data-print>Print or save as PDF</button>
+  <a class="btn-secondary" href="{{ data_href }}" download="{{ file_name }}">Download JSON</a></p>{% endif %}
+</div>
+<section class="kpis">
+  <div class="kpi"><span class="kpi-label">Overall</span><span class="kpi-value small"><span class="verdict {{ a.verdict }}">{{ a.verdict_label }}</span></span>
+    <span class="kpi-sub">{{ a.verdict_text }}</span></div>
+  <div class="kpi"><span class="kpi-label">Series (qubit × quantity)</span><span class="kpi-value">{{ a.n_series }}</span>
+    <span class="kpi-sub">{{ a.pass }} pass · {{ a.warn }} warn · {{ a.fail }} fail</span></div>
+  <div class="kpi"><span class="kpi-label">Period</span><span class="kpi-value small">{{ a.period }}</span><span class="kpi-sub">{{ a.step }} bins</span></div>
+  <div class="kpi"><span class="kpi-label">Interpolated</span><span class="kpi-value">{{ a.interpolated }}</span><span class="kpi-sub">of all bins used</span></div>
+</section>
+<section class="panel">
+  <h2>What the data support</h2>
+  <ul class="support">{% for (ok, text) in a.support %}<li><span class="verdict {{ ok }}">{% if *ok == "pass" %}✓{% else if *ok == "warn" %}!{% else %}✕{% endif %}</span> {{ text }}</li>{% endfor %}</ul>
+</section>
+<section class="panel">
+  <h2>Findings</h2>
+  {% if a.findings.is_empty() %}<p>No problems found.</p>{% else %}
+  <div class="scroll"><table class="data"><thead><tr><th></th><th>Finding</th><th class="num">Series</th><th>Affected</th></tr></thead><tbody>
+  {% for f in a.findings %}<tr><td><span class="verdict {{ f.verdict }}">{{ f.verdict }}</span></td><td><b>{{ f.title }}</b><br><span class="hint">{{ f.text }}</span></td>
+    <td class="num">{{ f.count }}</td><td>{{ f.affected }}</td></tr>
+  {% endfor %}</tbody></table></div>{% endif %}
+</section>
+<section class="panel">
+  <h2>Qubits</h2>
+  <p class="caption">✓ pass, ! warn, ✕ fail, – no data. The number is the length of the usable series in {{ a.step }} bins.</p>
+  <div class="scroll"><table class="data matrix"><thead><tr><th>Qubit</th>{% for p in a.params %}<th>{{ p }}</th>{% endfor %}</tr></thead><tbody>
+  {% for q in a.qubits %}<tr><td>{% if q.href.is_empty() %}Q{{ q.qubit }}{% else %}<a href="{{ q.href }}">Q{{ q.qubit }}</a>{% endif %}</td>
+    {% for c in q.cells %}<td>{% if c.verdict.is_empty() %}<span class="hint">–</span>{% else %}<span class="verdict {{ c.verdict }}" title="{{ c.title }}">{{ c.mark }} {{ c.used }}</span>{% endif %}</td>{% endfor %}</tr>
+  {% endfor %}</tbody></table></div>
+</section>
+<section class="panel">
+  <h2>Level shifts</h2>
+  <p>{{ a.shifts.total }} shift{% if a.shifts.total != 1 %}s{% endif %}: {{ a.shifts.device_wide }} device-wide, {{ a.shifts.local }} local.
+    {% if a.shifts.total > 0 %}A 1.5 times stricter detection confirms {{ a.shifts.stable }}.{% endif %}
+    In simulated series of the same length and persistence without any shift, the detection reports a shift in
+    {{ a.expected_false }} of {{ a.n_series }} series.</p>
+  {% for (p, n) in a.drifting %}{% if *n > 0 %}<p><span class="verdict warn">!</span> {{ p }} wanders so strongly that its {{ n }} shifts are
+    probably steps of a slow drift rather than separate events. The simulation understates false shifts for it.</p>{% endif %}{% endfor %}
+  <p class="caption">Compare this number with the local shifts: if they are not clearly more, single local shifts mean little.
+    Device-wide shifts are not affected, because many qubits have to shift together.</p>
+</section>
+<section class="panel">
+  <h2>What the detection can find</h2>
+  <p class="caption">From {{ a.simulations }} simulated series per quantity with the typical length and persistence (H) of these data. Detectable: smallest
+    lasting change found with 80 % probability in the middle of the series; near its ends the change has to be larger.</p>
+  <div class="scroll"><table class="data"><thead><tr><th>Quantity</th><th class="num">Series</th><th class="num">Typical length</th><th class="num">H</th>
+    <th class="num">False shifts</th><th class="num">Detectable change</th><th class="num">Length for a 2 sd change</th></tr></thead><tbody>
+  {% for p in a.power %}<tr><td>{{ p.label }}</td><td class="num">{{ p.series }}</td><td class="num">{{ p.length }}</td><td class="num">{{ p.hurst }}</td>
+    <td class="num">{{ p.false_rate }}</td><td class="num">{{ p.change }}</td><td class="num">{{ p.needed }}</td></tr>
+  {% endfor %}</tbody></table></div>
+</section>
+<section class="panel">
+  <h2>Audit trail</h2>
+  <p class="caption">The same file with the same configuration gives the same result checksum. The JSON file contains every number of this report and
+    the complete configuration.</p>
+  <div class="scroll"><table class="data trail"><tbody>
+  {% for (k, v) in a.trail %}<tr><th>{{ k }}</th><td>{{ v }}</td></tr>{% endfor %}
+  </tbody></table></div>
+  <details {% if data_href.is_empty() %}open{% endif %}><summary>Limits used for the verdicts</summary><ul>{% for r in a.rules %}<li>{{ r }}</li>{% endfor %}</ul></details>
+</section>
+{% else %}
+<h1>Data audit</h1>
+<section class="panel"><p>There is no audit for this device yet, because it was imported with an earlier version. Import its file again to get one.</p></section>
+{% endif %}
+{% endblock %}

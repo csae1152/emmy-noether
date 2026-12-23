@@ -26,6 +26,7 @@
     // another structure changes which quantities there are
     if (e.target.matches('select[data-refresh]')) e.target.form.requestSubmit(e.target.form.querySelector('[value="refresh"]'));
   });
+  document.addEventListener('click', e => { if (e.target.closest?.('[data-print]')) window.print(); });
   document.addEventListener('submit', e => {
     const b = e.submitter;
     if (!b?.dataset.busy) return;

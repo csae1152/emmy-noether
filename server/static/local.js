@@ -41,7 +41,17 @@ EN.go = url => (site?.has(url) ? open(url) : (location.href = url));
 for (const type of ['click', 'auxclick']) {
   document.addEventListener(type, e => {
     if (e.button > 1) return;
-    const href = e.target.closest?.('a[href]')?.getAttribute('href');
+    const link = e.target.closest?.('a[href]');
+    const href = link?.getAttribute('href');
+    if (link?.hasAttribute('download') && site?.has(href)) {
+      e.preventDefault();
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([site.file(href)], { type: 'application/json' }));
+      a.download = link.getAttribute('download');
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+      return;
+    }
     if (href && site?.has(href)) { e.preventDefault(); open(href); }
     else if (href === 'import.html' && site) { e.preventDefault(); importPage = site.uploadPage(); open(''); }
   });

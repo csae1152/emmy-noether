@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use emmy_noether_server::{analysis, auth, browser, db, export, import, launch, profiles, site, web};
+use emmy_noether_server::{analysis, audit, auth, browser, db, export, import, launch, profiles, site, web};
 
 #[derive(Parser)]
 #[command(name = "emmy-noether", version, about = "Calibration-history analytics for quantum processors")]
@@ -47,6 +47,21 @@ enum Cmd {
         /// Device the data belong to; needed if several devices are imported
         #[arg(long)]
         device: Option<String>,
+    },
+    /// Check whether a calibration history is good enough for conclusions.
+    /// Writes one report per device as HTML (to read, print) and JSON.
+    Audit {
+        /// CSV or Excel file with the standard columns
+        file: PathBuf,
+        /// Folder for the reports
+        #[arg(long, default_value = ".")]
+        out: PathBuf,
+        /// Platform profile, as for import
+        #[arg(long, default_value = "auto")]
+        profile: String,
+        /// Exit with an error if a device fails (for automatic checks)
+        #[arg(long)]
+        strict: bool,
     },
     /// List the built-in platform profiles and their quantities.
     Profiles,
@@ -156,13 +171,13 @@ async fn run(cli: Cli, launched: bool) -> Result<()> {
             }
             let t = std::time::Instant::now();
             let data = std::fs::read(&csv).with_context(|| format!("cannot open {}", csv.display()))?;
-            let records = import::parse_file(&data).with_context(|| format!("cannot read {}", csv.display()))?;
+            let (records, columns) = import::parse_described(&data).with_context(|| format!("cannot read {}", csv.display()))?;
             let prof = match profile.as_str() {
                 "auto" => profiles::Profile::detect(records.iter().map(|r| r.param.as_str())),
                 p => profiles::Profile::load(p)?,
             };
             let conn = std::sync::Mutex::new(db::open(&db)?);
-            let s = import::run(&conn, &csv.display().to_string(), &records, &prof, &settings)?;
+            let s = import::run(&conn, &audit::Source::new(&csv.display().to_string(), &data, columns), &records, &prof, &settings)?;
             println!(
                 "{} rows -> {} series, {} level shifts ({} device-wide, {} local) in {:.1} s -> {}  [profile {}]",
                 s.rows,
@@ -196,6 +211,41 @@ async fn run(cli: Cli, launched: bool) -> Result<()> {
             }
             if !s.skipped.is_empty() {
                 println!("note: too few readings for: {}", s.skipped.join(", "));
+            }
+        }
+        Cmd::Audit { file, out, profile, strict } => {
+            let data = std::fs::read(&file).with_context(|| format!("cannot open {}", file.display()))?;
+            let (records, columns) = import::parse_described(&data).with_context(|| format!("cannot read {}", file.display()))?;
+            let prof = match profile.as_str() {
+                "auto" => profiles::Profile::detect(records.iter().map(|r| r.param.as_str())),
+                p => profiles::Profile::load(p)?,
+            };
+            let conn = std::sync::Mutex::new(db::open_in_memory()?);
+            let source = audit::Source::new(&file.display().to_string(), &data, columns);
+            let s = import::run(&conn, &source, &records, &prof, &analysis::Settings::default())?;
+            std::fs::create_dir_all(&out).with_context(|| format!("cannot create {}", out.display()))?;
+            let conn = conn.lock().unwrap();
+            let mut failed = false;
+            for (name, html, a) in export::audit_files(&conn, &s.backends)? {
+                let base = out.join(name);
+                for (ext, text) in [("html", html), ("json", serde_json::to_string_pretty(&a)?)] {
+                    let path = base.with_extension(ext);
+                    std::fs::write(&path, text).with_context(|| format!("cannot write {}", path.display()))?;
+                }
+                let n = |v: audit::Verdict| a.series.iter().filter(|s| s.verdict == v).count();
+                println!(
+                    "{}: {:?} ({} pass, {} warn, {} fail) -> {}.html, .json",
+                    a.device,
+                    a.verdict,
+                    n(audit::Verdict::Pass),
+                    n(audit::Verdict::Warn),
+                    n(audit::Verdict::Fail),
+                    base.display()
+                );
+                failed |= a.verdict == audit::Verdict::Fail;
+            }
+            if strict && failed {
+                anyhow::bail!("the data of at least one device are not good enough for conclusions");
             }
         }
         Cmd::Profiles => {

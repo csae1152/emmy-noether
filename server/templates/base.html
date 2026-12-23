@@ -6,16 +6,17 @@
 <title>{% block title %}Emmy Noether{% endblock %} · Emmy Noether</title>
 {% if !nav.gate_js.is_empty() %}<meta name="en-gate" content="{{ nav.gate_token }}">
 <script src="{{ nav.gate_js }}"></script>{% endif %}
-<link rel="stylesheet" href="{{ nav.css }}">
+{% if !nav.inline_css.is_empty() %}<style>{{ nav.inline_css|safe }}</style>{% else %}<link rel="stylesheet" href="{{ nav.css }}">
 <script src="{{ nav.echarts_js }}"></script>
-<script src="{{ nav.app_js }}" defer></script>
+<script src="{{ nav.app_js }}" defer></script>{% endif %}
 </head>
 <body>
-<header class="top">
+{% if nav.inline_css.is_empty() %}<header class="top">
   <a class="brand" href="{{ nav.overview_href }}">Emmy Noether</a>
   <nav>
     <a href="{{ nav.overview_href }}" {% if nav.active == "overview" %}class="active"{% endif %}>Fleet overview</a>
     <a href="{{ nav.events_href }}" {% if nav.active == "events" %}class="active"{% endif %}>Level shifts</a>
+    {% if !nav.audit_href.is_empty() %}<a href="{{ nav.audit_href }}" {% if nav.active == "audit" %}class="active"{% endif %}>Data audit</a>{% endif %}
     {% if !nav.import_href.is_empty() %}<a href="{{ nav.import_href }}" {% if nav.active == "import" %}class="active"{% endif %}>Import data</a>{% endif %}
   </nav>
   {% if nav.backends.len() > 1 %}
@@ -30,7 +31,7 @@
   <span class="backend-name">{{ nav.current }}</span>
   {% endif %}
   {% if !nav.logout_href.is_empty() %}<a class="signout{% if nav.backends.is_empty() %} push{% endif %}" href="{{ nav.logout_href }}">Sign out</a>{% endif %}
-</header>
+</header>{% endif %}
 <main>
 {% if !nav.banner.is_empty() %}<p class="notice" role="note"><span class="notice-icon" aria-hidden="true">i</span>{{ nav.banner }}</p>{% endif %}
 {% block content %}{% endblock %}

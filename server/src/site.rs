@@ -27,6 +27,8 @@ pub struct Options {
 pub enum File {
     Overview { backend: String, param: Option<String> },
     Events { backend: String },
+    Audit { backend: String },
+    AuditData { backend: String },
     Qubit { backend: String, qubit: i64 },
     HeatmapData { backend: String, param: String },
     EventsData { backend: String },
@@ -47,6 +49,10 @@ pub fn files(conn: &Connection) -> Result<Vec<(String, File)>> {
         }
         out.push((L.events(&backend), File::Events { backend: b() }));
         out.push((L.events_data(&backend), File::EventsData { backend: b() }));
+        out.push((L.audit(&backend), File::Audit { backend: b() }));
+        if db::audit(conn, &backend)?.is_some() {
+            out.push((L.audit_data(&backend), File::AuditData { backend: b() }));
+        }
         for qubit in db::qubits_of(conn, &backend)? {
             out.push((L.qubit(&backend, qubit), File::Qubit { backend: b(), qubit }));
             out.push((L.qubit_data(&backend, qubit), File::QubitData { backend: b(), qubit }));
@@ -59,6 +65,8 @@ pub fn render(conn: &Connection, o: &Options, file: &File) -> Result<String> {
     Ok(match file {
         File::Overview { backend, param } => page(views::overview(conn, L, &o.banner, backend, param.as_deref())?, o)?,
         File::Events { backend } => page(views::events(conn, L, &o.banner, backend)?, o)?,
+        File::Audit { backend } => page(views::audit(conn, L, &o.banner, backend)?, o)?,
+        File::AuditData { backend } => serde_json::to_string_pretty(&db::audit(conn, backend)?)?,
         File::Qubit { backend, qubit } => match views::qubit(conn, L, &o.banner, backend, *qubit)? {
             Some(p) => page(p, o)?,
             None => anyhow::bail!("no such qubit"),

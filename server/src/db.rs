@@ -12,6 +12,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
 use crate::analysis::{fmt_time, Event, SeriesResult};
+use crate::audit::Audit;
 use crate::context::{Binned, Note};
 use crate::profiles::{Direction, ParamSpec, Transform};
 
@@ -69,6 +70,8 @@ fn init(conn: Connection, name: &str) -> Result<Connection> {
          CREATE TABLE IF NOT EXISTS channels (
             backend TEXT NOT NULL, name TEXT NOT NULL, data_json TEXT NOT NULL,
             PRIMARY KEY(backend, name));
+         CREATE TABLE IF NOT EXISTS audits (
+            backend TEXT PRIMARY KEY, data_json TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS notes (
             backend TEXT NOT NULL, time TEXT NOT NULL, text TEXT NOT NULL,
             PRIMARY KEY(backend, time, text));
@@ -157,6 +160,22 @@ pub fn store(
     )?;
     tx.commit()?;
     Ok(())
+}
+
+pub fn store_audits(conn: &mut Connection, audits: &[Audit]) -> Result<()> {
+    let tx = conn.transaction()?;
+    for a in audits {
+        tx.execute("INSERT OR REPLACE INTO audits (backend, data_json) VALUES (?1, ?2)", params![a.device, serde_json::to_string(a)?])?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// `None` for devices imported with a version before the audit.
+pub fn audit(conn: &Connection, backend: &str) -> Result<Option<Audit>> {
+    let j: Option<String> =
+        conn.query_row("SELECT data_json FROM audits WHERE backend = ?1", [backend], |r| r.get(0)).optional()?;
+    Ok(j.and_then(|j| serde_json::from_str(&j).ok()))
 }
 
 /// Adds readings (replacing channels of the same name) and log entries.

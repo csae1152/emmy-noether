@@ -12,6 +12,8 @@ use askama::Template;
 use rusqlite::Connection;
 
 use crate::analysis::Status;
+use crate::audit::{self, Audit, Finding, Verdict};
+use crate::profiles::Transform;
 use crate::db;
 use crate::import::{header_key, Assignment, ContextSummary, Summary};
 use crate::context::{self, Change, Incident, Match};
@@ -45,6 +47,18 @@ impl Links {
         match self {
             Links::Server => format!("/events?backend={backend}"),
             Links::Static => format!("events-{}.html", slug(backend)),
+        }
+    }
+    pub fn audit(&self, backend: &str) -> String {
+        match self {
+            Links::Server => format!("/audit?backend={backend}"),
+            Links::Static => format!("audit-{}.html", slug(backend)),
+        }
+    }
+    pub fn audit_data(&self, backend: &str) -> String {
+        match self {
+            Links::Server => format!("/api/audit?backend={backend}"),
+            Links::Static => format!("data/audit-{}.json", slug(backend)),
         }
     }
     pub fn qubit(&self, backend: &str, qubit: i64) -> String {
@@ -102,6 +116,11 @@ pub struct Nav {
     pub active: &'static str,
     pub overview_href: String,
     pub events_href: String,
+    /// Empty without data.
+    pub audit_href: String,
+    /// Style sheet to put into the page itself: a single file without
+    /// navigation and scripts. Empty for normal pages.
+    pub inline_css: String,
     /// Upload page; empty in a static export without one.
     pub import_href: String,
     pub css: String,
@@ -128,6 +147,8 @@ impl Nav {
             active,
             overview_href: if current.is_empty() { home.into() } else { links.overview(current, None) },
             events_href: if current.is_empty() { if links == Links::Server { "/events" } else { home }.into() } else { links.events(current) },
+            audit_href: if current.is_empty() { String::new() } else { links.audit(current) },
+            inline_css: String::new(),
             import_href: if links == Links::Server { "/import".into() } else { String::new() },
             css: links.asset("app.css"),
             echarts_js: links.asset("echarts.min.js"),
@@ -155,7 +176,7 @@ pub trait HasNav {
 macro_rules! has_nav {
     ($($t:ty),*) => { $(impl HasNav for $t { fn nav_mut(&mut self) -> &mut Nav { &mut self.nav } })* };
 }
-has_nav!(OverviewPage, EventsPage, QubitPage, EmptyPage, ImportPage, AssignPage);
+has_nav!(OverviewPage, EventsPage, QubitPage, EmptyPage, ImportPage, AssignPage, AuditPage);
 
 /// Upload form and, after an import, its result.
 #[derive(Template)]
@@ -176,6 +197,8 @@ pub struct ImportPage {
     pub sample: bool,
     /// Result of an import of readings or log entries, with the page showing them.
     pub context: Option<ContextSummary>,
+    /// Verdict of the data audit per imported device: (key, sentence, page).
+    pub audits: Vec<(&'static str, String, String)>,
     pub context_links: Vec<(String, String)>,
     /// Key of the kept upload, to change its columns and units afterwards.
     pub upload: String,
@@ -213,6 +236,13 @@ fn import_page(
         .flat_map(|s| &s.backends)
         .map(|b| (b.clone(), links.overview(b, None)))
         .collect();
+    let mut audits = Vec::new();
+    for b in summary.iter().flat_map(|s| &s.backends) {
+        if let Some(a) = db::audit(conn, b)? {
+            let good = a.series.iter().filter(|s| s.verdict == Verdict::Pass).count();
+            audits.push((verdict_key(a.verdict), format!("{b}: {good} of {} series without findings.", a.series.len()), links.audit(b)));
+        }
+    }
     let current = all.first().cloned().unwrap_or_default();
     Ok(ImportPage {
         nav: Nav::new(links, &all, &current, "import", ""),
@@ -225,6 +255,7 @@ fn import_page(
         local_js: String::new(),
         sample: false,
         context: None,
+        audits,
         context_links: Vec::new(),
         upload: String::new(),
     })
@@ -239,6 +270,7 @@ impl ImportPage {
             // the menu leads to the device just imported
             self.nav.overview_href = links.overview(b, None);
             self.nav.events_href = links.events(b);
+            self.nav.audit_href = links.audit(b);
             for o in &mut self.nav.backends {
                 o.selected = o.label == *b;
             }
@@ -866,4 +898,319 @@ pub fn qubit(conn: &Connection, links: Links, banner: &str, backend: &str, qubit
 
 pub fn empty(links: Links, banner: &str) -> EmptyPage {
     EmptyPage { nav: Nav::new(links, &[], "", "overview", banner) }
+}
+
+// ---------------------------------------------------------------------------
+// Data audit
+// ---------------------------------------------------------------------------
+
+#[derive(Template)]
+#[template(path = "audit.html")]
+pub struct AuditPage {
+    pub nav: Nav,
+    pub device: String,
+    /// `None` if the device was imported before audits existed.
+    pub report: Option<AuditView>,
+    /// JSON version; empty in the stand-alone file.
+    pub data_href: String,
+    pub file_name: String,
+}
+
+pub struct FindingView {
+    pub verdict: &'static str,
+    pub title: &'static str,
+    pub text: String,
+    pub count: usize,
+    pub affected: String,
+}
+
+pub struct MatrixCell {
+    /// "pass", "warn", "fail", or empty without data
+    pub verdict: &'static str,
+    pub mark: &'static str,
+    pub used: usize,
+    pub title: String,
+}
+
+pub struct MatrixRow {
+    pub qubit: i64,
+    pub href: String,
+    pub cells: Vec<MatrixCell>,
+}
+
+pub struct PowerRow {
+    pub label: String,
+    pub series: usize,
+    pub length: String,
+    pub hurst: String,
+    pub false_rate: String,
+    pub change: String,
+    pub needed: String,
+}
+
+pub struct AuditView {
+    pub verdict: &'static str,
+    pub verdict_label: &'static str,
+    pub verdict_text: &'static str,
+    pub n_series: usize,
+    pub pass: usize,
+    pub warn: usize,
+    pub fail: usize,
+    pub period: String,
+    pub step: String,
+    pub interpolated: String,
+    /// (verdict, sentence)
+    pub support: Vec<(&'static str, String)>,
+    pub findings: Vec<FindingView>,
+    pub params: Vec<String>,
+    pub qubits: Vec<MatrixRow>,
+    pub shifts: audit::Shifts,
+    pub expected_false: String,
+    /// Drifting quantities with the number of their shifts.
+    pub drifting: Vec<(String, usize)>,
+    pub simulations: String,
+    pub power: Vec<PowerRow>,
+    pub trail: Vec<(&'static str, String)>,
+    pub rules: Vec<String>,
+}
+
+fn verdict_key(v: Verdict) -> &'static str {
+    match v {
+        Verdict::Pass => "pass",
+        Verdict::Warn => "warn",
+        Verdict::Fail => "fail",
+    }
+}
+
+fn finding_text(f: Finding, r: &audit::Rules, step_s: i64) -> (&'static str, String) {
+    let pc = |v: f64| format!("{:.0} %", 100.0 * v);
+    let len = |n: usize| duration(n, step_s);
+    match f {
+        Finding::TooShort => ("Too short", format!("Less than {} usable: no shift can be detected.", len(r.fail_below_bins))),
+        Finding::Constant => ("Constant", "The value never changes, so it is probably not measured.".into()),
+        Finding::MostlyInterpolated => ("Mostly gaps", format!("More than {} of the bins are interpolated.", pc(r.fail_interpolated))),
+        Finding::ShortForPersistence => {
+            ("Short for persistence", format!("Shifts can be detected, but less than {} do not tell drift from noise.", len(r.warn_below_bins)))
+        }
+        Finding::Interpolated => ("Many gaps", format!("More than {} of the bins are interpolated, which makes a series look smoother than it is.", pc(r.warn_interpolated))),
+        Finding::Discarded => {
+            ("Interrupted", format!("Longer gaps split the series; more than {} of its values lie outside the piece used.", pc(r.warn_discarded)))
+        }
+        Finding::ConflictingDuplicates => ("Contradicting values", "Different values for the same time.".into()),
+        Finding::InvalidValues => ("Impossible values", "E.g. zero or negative times or error rates; they were left out.".into()),
+        Finding::ImplausibleUnit => ("Unusual magnitude", "The typical value is outside the usual range. Is the unit right?".into()),
+        Finding::Outliers => ("Many outliers", format!("More than {} of the values were clipped at 6 robust standard deviations.", pc(r.warn_clipped))),
+        Finding::Repeats => {
+            ("Repeated values", format!("Exactly the same value in {} or more consecutive bins: probably copied, not measured again.", r.warn_repeats))
+        }
+        Finding::FutureTimes => ("Times in the future", "Is the date format right?".into()),
+    }
+}
+
+/// Length of a series in days, or in hours below two days.
+fn duration(bins: usize, step_s: i64) -> String {
+    let h = bins as i64 * step_s / 3600;
+    if h >= 48 { format!("{} days", h / 24) } else { format!("{h} h") }
+}
+
+fn percent(x: f64) -> String {
+    match 100.0 * x {
+        p if p == 0.0 => "0 %".into(),
+        p if p < 10.0 => format!("{p:.1} %"),
+        p => format!("{p:.0} %"),
+    }
+}
+
+fn audit_view(a: &Audit, info: &HashMap<String, db::ParamInfo>, links: Option<Links>) -> AuditView {
+    let n = a.series.len();
+    let count = |v: Verdict| a.series.iter().filter(|s| s.verdict == v).count();
+    let with = |f: Finding| a.series.iter().filter(|s| s.findings.contains(&f)).count();
+    let (used, filled) = a.series.iter().fold((0, 0), |(u, i), s| (u + s.used, i + s.interpolated));
+
+    let grade = |good: usize| match good {
+        g if g * 10 >= n * 9 => "pass",
+        0 => "fail",
+        _ => "warn",
+    };
+    let shifts_ok = n - count(Verdict::Fail);
+    let persistence_ok = a.series.iter().filter(|s| s.verdict != Verdict::Fail && s.used >= a.rules.warn_below_bins).count();
+    let clean = count(Verdict::Pass);
+    let support = vec![
+        (grade(shifts_ok), format!("Detecting level shifts: {shifts_ok} of {n} series are long and complete enough.")),
+        (grade(persistence_ok), format!("Telling drift from noise: {persistence_ok} of {n} series have at least {}.", duration(a.rules.warn_below_bins, a.step_s))),
+        (grade(clean), format!("Use without a second look: {clean} of {n} series have no finding at all.")),
+    ];
+
+    let mut kinds: Vec<Finding> = a.series.iter().flat_map(|s| s.findings.iter().copied()).collect();
+    kinds.sort_unstable();
+    kinds.dedup();
+    let findings = kinds
+        .into_iter()
+        .map(|f| {
+            let (title, text) = finding_text(f, &a.rules, a.step_s);
+            let hit: Vec<String> = a
+                .series
+                .iter()
+                .filter(|s| s.findings.contains(&f))
+                .map(|s| format!("Q{} {}", s.qubit, label_of(info, &s.param)))
+                .collect();
+            let mut affected = hit.iter().take(6).cloned().collect::<Vec<_>>().join(", ");
+            if hit.len() == n && n > 1 {
+                affected = "all".into();
+            } else if hit.len() > 6 {
+                affected += &format!(" and {} more", hit.len() - 6);
+            }
+            FindingView { verdict: verdict_key(f.verdict()), title, text, count: with(f), affected }
+        })
+        .collect();
+
+    let mut params: Vec<&str> = Vec::new();
+    let mut qubits: Vec<i64> = a.series.iter().map(|s| s.qubit).collect();
+    qubits.sort_unstable();
+    qubits.dedup();
+    let mut cells: HashMap<(i64, &str), &audit::SeriesAudit> = HashMap::new();
+    for s in &a.series {
+        if !params.contains(&s.param.as_str()) {
+            params.push(&s.param);
+        }
+        cells.insert((s.qubit, &s.param), s);
+    }
+    let matrix = qubits
+        .iter()
+        .map(|q| MatrixRow {
+            qubit: *q,
+            href: links.map_or(String::new(), |l| l.qubit(&a.device, *q)),
+            cells: params
+                .iter()
+                .map(|p| match cells.get(&(*q, *p)) {
+                    None => MatrixCell { verdict: "", mark: "", used: 0, title: String::new() },
+                    Some(s) => MatrixCell {
+                        verdict: verdict_key(s.verdict),
+                        mark: match s.verdict {
+                            Verdict::Pass => "✓",
+                            Verdict::Warn => "!",
+                            Verdict::Fail => "✕",
+                        },
+                        used: s.used,
+                        title: s.findings.iter().map(|f| finding_text(*f, &a.rules, a.step_s).0).collect::<Vec<_>>().join(", "),
+                    },
+                })
+                .collect(),
+        })
+        .collect();
+
+    let power = a
+        .power
+        .iter()
+        .map(|p| {
+            let i = info.get(&p.param);
+            let change = match (p.min_change, i.map(|i| Transform::parse(&i.transform))) {
+                (None, _) => "none up to 5 sd".into(),
+                (Some(c), Some(Transform::Log)) => percent(c),
+                // odds: for fidelities close to 1 this is the change of 1 − F
+                (Some(c), Some(Transform::Logit)) => format!("{} of 1 − value", percent(c)),
+                (Some(c), _) => {
+                    let (scale, unit) = i.map_or((1.0, ""), |i| (i.scale, i.unit.as_str()));
+                    format!("{} {unit}", short(c * scale)).trim_end().to_string()
+                }
+            };
+            PowerRow {
+                label: label_of(info, &p.param),
+                series: p.series,
+                length: duration(p.bins, a.step_s),
+                hurst: if p.drifting { "drifting".into() } else { format!("{:.2}", p.hurst) },
+                false_rate: if p.bins < a.rules.fail_below_bins { "–".into() } else { percent(p.false_rate) },
+                change: if p.bins < a.rules.fail_below_bins { "too short".into() } else { change },
+                needed: p.bins_needed.map_or("more than analysed".into(), |b| duration(b, a.step_s)),
+            }
+        })
+        .collect();
+
+    let t = &a.trail;
+    let trail = vec![
+        ("File", format!("{} ({} bytes)", t.file, t.file_bytes)),
+        ("SHA-256 of the file", t.file_sha256.clone()),
+        ("Values read", a.series.iter().map(|s| s.values).sum::<usize>().to_string()),
+        ("Exact duplicates", a.series.iter().map(|s| s.duplicates).sum::<usize>().to_string()),
+        ("Columns", t.columns.join("; ")),
+        ("Imported", t.imported_at.replace('T', " ").replace('Z', " UTC")),
+        ("Program", t.program.clone()),
+        ("Platform profile", t.config["profile"].as_str().unwrap_or("").to_string()),
+        ("Seed of the simulations", t.config["seed"].to_string()),
+        ("SHA-256 of the configuration", t.config_sha256.clone()),
+        ("SHA-256 of the result", a.result_sha256.clone()),
+    ];
+    let all = [
+        Finding::TooShort, Finding::Constant, Finding::MostlyInterpolated, Finding::ShortForPersistence, Finding::Interpolated,
+        Finding::Discarded, Finding::ConflictingDuplicates, Finding::InvalidValues, Finding::ImplausibleUnit, Finding::Outliers,
+        Finding::Repeats, Finding::FutureTimes,
+    ];
+    let mut rules: Vec<String> = all
+        .iter()
+        .map(|f| {
+            let (title, text) = finding_text(*f, &a.rules, a.step_s);
+            format!("{} ({}): {text}", title, verdict_key(f.verdict()))
+        })
+        .collect();
+    rules.push("Overall: pass if at least 90 % of the series pass and none fails, fail if more than half of them fail, otherwise warn.".into());
+
+    let (label, text) = match a.verdict {
+        Verdict::Pass => ("Pass", "ready for analysis"),
+        Verdict::Warn => ("Warn", "usable, see the findings"),
+        Verdict::Fail => ("Fail", "not enough for conclusions"),
+    };
+    AuditView {
+        verdict: verdict_key(a.verdict),
+        verdict_label: label,
+        verdict_text: text,
+        n_series: n,
+        pass: count(Verdict::Pass),
+        warn: count(Verdict::Warn),
+        fail: count(Verdict::Fail),
+        period: format!("{} – {}", a.first.format("%Y-%m-%d"), a.last.format("%Y-%m-%d")),
+        step: fmt_step(a.step_s),
+        interpolated: percent(filled as f64 / used.max(1) as f64),
+        support,
+        findings,
+        params: params.iter().map(|p| label_of(info, p)).collect(),
+        qubits: matrix,
+        shifts: a.shifts.clone(),
+        expected_false: if a.shifts.expected_false < 1.0 { "less than 1".into() } else { format!("about {:.0}", a.shifts.expected_false) },
+        drifting: a
+            .power
+            .iter()
+            .filter(|p| p.drifting)
+            .map(|p| (label_of(info, &p.param), a.series.iter().filter(|s| s.param == p.param).map(|s| s.shifts).sum()))
+            .collect(),
+        simulations: t.config["simulations"].to_string(),
+        power,
+        trail,
+        rules,
+    }
+}
+
+pub fn audit(conn: &Connection, links: Links, banner: &str, backend: &str) -> Result<AuditPage> {
+    let all = db::backends(conn)?;
+    let info = db::param_map(conn, backend)?;
+    Ok(AuditPage {
+        nav: Nav::new(links, &all, backend, "audit", banner),
+        device: backend.into(),
+        report: db::audit(conn, backend)?.map(|a| audit_view(&a, &info, Some(links))),
+        data_href: links.audit_data(backend),
+        file_name: format!("audit-{}.json", slug(backend)),
+    })
+}
+
+/// The report as one HTML file without links and scripts.
+pub fn audit_file(conn: &Connection, backend: &str, css: &str) -> Result<AuditPage> {
+    let info = db::param_map(conn, backend)?;
+    let mut nav = Nav::new(Links::Static, &[], backend, "", "");
+    nav.inline_css = css.into();
+    Ok(AuditPage {
+        nav,
+        device: backend.into(),
+        report: db::audit(conn, backend)?.map(|a| audit_view(&a, &info, None)),
+        data_href: String::new(),
+        file_name: String::new(),
+    })
 }

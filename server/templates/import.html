@@ -14,6 +14,7 @@
   {% if !s.skipped.is_empty() %}<p>Not analysed, no usable values: {{ s.skipped.join(", ") }}.</p>{% endif %}
   {% for w in s.warnings %}<p class="login-error">{{ w }}</p>{% endfor %}
   <p class="import-links">{% for (name, href) in results %}<a class="btn-primary" href="{{ href }}">Open {{ name }}</a>{% endfor %}</p>
+  {% for (v, text, href) in audits %}<p><span class="verdict {{ v }}">{{ v }}</span> {{ text }} <a href="{{ href }}">Data audit</a></p>{% endfor %}
   {% if !upload.is_empty() %}<form method="post" action="{% if local_js.is_empty() %}/import/assign{% else %}#{% endif %}" data-assign>
     <input type="hidden" name="upload" value="{{ upload }}"><input type="hidden" name="profile" value="auto">
     <button class="link-button" name="action" value="show">Change columns or units of this file</button></form>{% endif %}

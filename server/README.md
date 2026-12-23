@@ -1,4 +1,4 @@
-# emmy-noether – calibration-history web app (v0.5, demo)
+# emmy-noether – calibration-history web app (v0.6, demo)
 
 Reads the calibration history of a quantum processor, finds level shifts,
 separates device-wide events from local qubit anomalies, and shows the fleet
@@ -134,6 +134,37 @@ The workflow `.github/workflows/pages.yml` does exactly this with the
 synthetic demo data on every push to `main` and publishes the result on
 GitHub Pages.
 
+## Data audit
+
+Every import also checks whether the calibration history is good enough for
+conclusions. The page *Data audit* rates the data, not the qubits:
+
+- pass / warn / fail per qubit and quantity, with the reason: too short, gaps,
+  interrupted, contradicting or impossible values, implausible unit, outliers,
+  values copied over several days
+- level shifts: how many a stricter detection confirms, and how many false ones
+  to expect in simulated series of the same length and persistence
+- statistical power: the smallest change the detection finds with 80 %
+  probability, and the length needed for a change of two standard deviations
+- audit trail: checksums of file, configuration and result, assignment of the
+  columns, program version, seed
+
+The report can be printed or saved as PDF, and downloaded as JSON (schema
+`emmy-noether-audit/1`). The same file with the same configuration and program
+version gives the same result checksum, on the command line, in the server and
+in the browser version. Devices imported before version 0.6 need a new import.
+
+Without the web interface, e.g. in a nightly job:
+
+```bash
+./target/release/emmy-noether audit lab.csv --out reports            # HTML and JSON per device
+./target/release/emmy-noether audit lab.csv --out reports --strict   # exit code 1 if a device fails
+```
+
+The limits are in the report and in `server/src/audit.rs`. The simulated noise
+has the persistence estimated from the data, so for very short series (no
+estimate possible) independent noise is assumed.
+
 ## What else changed: cryostat, laser, log
 
 Files without qubits are context for the calibration history of a device that
@@ -256,6 +287,7 @@ pilot partner shows which of them matter.
 |---|---|
 | `src/auth.rs`, `templates/login.html`, `static/gate.js` | Sign-in: sessions, middleware, sign-in page, static-site gate |
 | `src/site.rs`, `static/local.js`, `../wasm/` | Pages by file name; upload page that runs in the browser |
+| `src/audit.rs`, `templates/audit.html` | Data audit: verdicts, power, audit trail |
 | `src/context.rs` | Readings and logs: changes, device-wide events, probability by chance |
 | `src/table.rs`, `src/mapping.rs`, `templates/assign.html` | Reading CSV and spreadsheets; assignment of columns and units |
 | `src/import.rs`, `templates/import.html` | CSV reading and import, shared by command line and upload page |

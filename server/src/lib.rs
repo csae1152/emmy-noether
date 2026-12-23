@@ -6,9 +6,11 @@
 //! a browser.
 
 pub mod analysis;
+pub mod audit;
 pub mod context;
 pub mod db;
 pub mod export;
+pub mod hash;
 pub mod import;
 pub mod mapping;
 pub mod profiles;

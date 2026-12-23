@@ -9,6 +9,8 @@ use anyhow::{Context, Result};
 use askama::Template;
 use rusqlite::Connection;
 
+use crate::audit::Audit;
+use crate::db;
 use crate::site::{self, Options};
 use crate::views::{self, Links, LoginPage};
 
@@ -71,6 +73,18 @@ pub fn export(conn: &Connection, out: &Path, mut options: Options, wasm: Option<
         write(name, site::render(conn, &options, file)?.as_bytes())?;
     }
     Ok(n)
+}
+
+/// Stand-alone audit reports: file name without extension, HTML, data.
+pub fn audit_files(conn: &Connection, backends: &[String]) -> Result<Vec<(String, String, Audit)>> {
+    let css = include_str!("../static/app.css");
+    let mut out = Vec::new();
+    for b in backends {
+        if let Some(a) = db::audit(conn, b)? {
+            out.push((format!("audit-{}", views::slug(b)), views::audit_file(conn, b, css)?.render()?, a));
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(all(test, feature = "server"))]
