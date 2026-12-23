@@ -129,3 +129,7 @@ a.btn-primary:hover { text-decoration: none; }
 .panel pre { background: var(--page); padding: 10px 12px; border-radius: 6px; overflow-x: auto; }
 .panel details { margin: 8px 0; }
 .panel summary { cursor: pointer; padding: 4px 0; }
+.link-button { font: inherit; color: var(--accent); background: none; border: 0; padding: 0; cursor: pointer; }
+.link-button:hover { text-decoration: underline; }
+.link-button.busy { color: var(--ink-2); pointer-events: none; }
+.crumbs.back { margin: -8px 0 12px; }

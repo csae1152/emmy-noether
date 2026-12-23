@@ -20,7 +20,7 @@
   </nav>
   {% if nav.backends.len() > 1 %}
   <label class="backend">Device
-    <select onchange="location.href = this.value">
+    <select data-nav>
       {% for b in nav.backends %}
       <option value="{{ b.href }}" {% if b.selected %}selected{% endif %}>{{ b.label }}</option>
       {% endfor %}

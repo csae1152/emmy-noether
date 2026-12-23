@@ -206,6 +206,7 @@ pilot partner shows which of them matter.
 | File | Content |
 |---|---|
 | `src/auth.rs`, `templates/login.html`, `static/gate.js` | Sign-in: sessions, middleware, sign-in page, static-site gate |
+| `src/site.rs`, `static/local.js`, `../wasm/` | Pages by file name; upload page that runs in the browser |
 | `src/import.rs`, `templates/import.html` | CSV reading and import, shared by command line and upload page |
 | `src/launch.rs` | Start without a command: database folder, detection of a running instance |
 | `src/browser.rs` | Opens the default browser on `serve` |
@@ -217,6 +218,25 @@ pilot partner shows which of them matter.
 | `src/export.rs` | Static export of all pages and data |
 | `templates/` | askama page templates |
 | `static/` | CSS, chart code, ECharts 5.6 (Apache-2.0, see `echarts.LICENSE`) |
+
+## Upload page in the browser
+
+A static site has no server, but it can still analyse a visitor's own file:
+`wasm/` compiles the import, the analysis, SQLite and the page templates of
+this crate to WebAssembly, and the export adds an upload page that uses it.
+
+```bash
+rustup target add wasm32-unknown-unknown       # once; clang is needed too
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+bash wasm/build.sh
+./target/release/emmy-noether --db demo.db export --out site --browser-import wasm/pkg
+python3 -m http.server -d site 8000            # does not work from file://
+```
+
+The file never leaves the browser and the results are gone when the page is
+closed or reloaded. Files up to 100 MB; a `sample.csv` in `wasm/pkg` is offered
+as sample data. It is the same code as in the program, so the numbers agree up
+to floating-point rounding (relative difference below 1e-14 on the demo data).
 
 ## Releasing
 

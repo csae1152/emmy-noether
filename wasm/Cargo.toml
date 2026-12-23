@@ -1,0 +1,19 @@
+[package]
+name = "emmy-noether-wasm"
+version = "0.1.0"
+edition = "2021"
+description = "Import, analysis and pages of the web app, running inside the browser (WebAssembly)"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+emmy-noether-server = { path = "../server", default-features = false }
+rusqlite = "0.44"
+# must equal the version of the wasm-bindgen command (.github/workflows/pages.yml)
+wasm-bindgen = "=0.2.130"
+
+# lets SQLite use the clock and random numbers of the browser
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+sqlite-wasm-rs = { version = "0.7", features = ["wasm-bindgen"] }

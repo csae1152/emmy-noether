@@ -100,7 +100,7 @@ pub struct Nav {
     pub active: &'static str,
     pub overview_href: String,
     pub events_href: String,
-    /// Upload page; empty in the static export.
+    /// Upload page; empty in a static export without one.
     pub import_href: String,
     pub css: String,
     pub echarts_js: String,
@@ -116,6 +116,7 @@ pub struct Nav {
 
 impl Nav {
     pub fn new(links: Links, all: &[String], current: &str, active: &'static str, banner: &str) -> Nav {
+        let home = if links == Links::Server { "/" } else { "index.html" };
         Nav {
             backends: all
                 .iter()
@@ -123,8 +124,8 @@ impl Nav {
                 .collect(),
             current: current.to_string(),
             active,
-            overview_href: if current.is_empty() { "/".into() } else { links.overview(current, None) },
-            events_href: if current.is_empty() { "/events".into() } else { links.events(current) },
+            overview_href: if current.is_empty() { home.into() } else { links.overview(current, None) },
+            events_href: if current.is_empty() { if links == Links::Server { "/events" } else { home }.into() } else { links.events(current) },
             import_href: if links == Links::Server { "/import".into() } else { String::new() },
             css: links.asset("app.css"),
             echarts_js: links.asset("echarts.min.js"),
@@ -136,18 +137,11 @@ impl Nav {
         }
     }
 
-    /// Server with sign-in: show the sign-out link.
-    pub fn with_logout(mut self) -> Nav {
-        self.logout_href = "/logout".into();
-        self
-    }
-
     /// Static export with the client-side gate.
-    pub fn with_gate(mut self, token: &str) -> Nav {
+    pub fn gate(&mut self, token: &str) {
         self.gate_js = Links::Static.asset("gate.js");
         self.gate_token = token.into();
         self.logout_href = "login.html?signout".into();
-        self
     }
 }
 
@@ -174,25 +168,55 @@ pub struct ImportPage {
     pub summary: Option<Summary>,
     /// Imported devices and their pages.
     pub results: Vec<(String, String)>,
+    /// Script that analyses the file in the browser; empty on the server.
+    pub local_js: String,
+    /// Offer a sample file (static site only).
+    pub sample: bool,
 }
 
 pub fn import(conn: &Connection, selected: &str, error: &str, done: Option<(String, Summary)>) -> Result<ImportPage> {
+    import_page(conn, Links::Server, selected, error, done)
+}
+
+/// Upload page of the static site; the file is analysed in the browser.
+pub fn import_static(
+    conn: &Connection,
+    selected: &str,
+    error: &str,
+    done: Option<(String, Summary)>,
+    sample: bool,
+) -> Result<ImportPage> {
+    let mut p = import_page(conn, Links::Static, selected, error, done)?;
+    p.local_js = Links::Static.asset("local.js");
+    p.sample = sample;
+    Ok(p)
+}
+
+fn import_page(
+    conn: &Connection,
+    links: Links,
+    selected: &str,
+    error: &str,
+    done: Option<(String, Summary)>,
+) -> Result<ImportPage> {
     let all = db::backends(conn)?;
     let (file, summary) = done.map_or((String::new(), None), |(f, s)| (f, Some(s)));
     let results = summary
         .iter()
         .flat_map(|s| &s.backends)
-        .map(|b| (b.clone(), Links::Server.overview(b, None)))
+        .map(|b| (b.clone(), links.overview(b, None)))
         .collect();
     let current = all.first().cloned().unwrap_or_default();
     Ok(ImportPage {
-        nav: Nav::new(Links::Server, &all, &current, "import", ""),
+        nav: Nav::new(links, &all, &current, "import", ""),
         profiles: BUILTIN.iter().filter_map(|(n, _)| Profile::builtin(n)).collect(),
         selected: selected.into(),
         error: error.into(),
         file,
         summary,
         results,
+        local_js: String::new(),
+        sample: false,
     })
 }
 

@@ -107,6 +107,17 @@ pub fn run(db: &Mutex<Connection>, file: &str, records: &[Record], profile: &Pro
     })
 }
 
+/// Import from an upload form: `profile` is a built-in name or "auto".
+pub fn upload(db: &Mutex<Connection>, file: &str, data: &[u8], profile: &str) -> Result<Summary> {
+    let records = parse_csv(data)?;
+    let profile = match profile {
+        "auto" => Profile::detect(records.iter().map(|r| r.param.as_str())),
+        // only built-in names: a form must not be able to read files of the server
+        name => Profile::builtin(name).with_context(|| format!("unknown platform '{name}'"))?,
+    };
+    run(db, file, &records, &profile, &Settings::default())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

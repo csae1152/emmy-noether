@@ -2,6 +2,7 @@
 {% block title %}Import data{% endblock %}
 {% block content %}
 <h1>Import data</h1>
+{% if !local_js.is_empty() %}<p class="crumbs back"><a href="index.html">‹ Back to the demo device</a></p>{% endif %}
 {% if let Some(s) = summary %}
 <section class="panel import-done" role="status">
   <h2>Import finished</h2>
@@ -16,10 +17,11 @@
 {% endif %}
 <section class="panel">
   <h2>{% if summary.is_some() %}Import another file{% else %}Upload a calibration history{% endif %}</h2>
-  <p class="caption">The file is analysed on the computer that runs Emmy Noether. If a device in the file has been
+  <p class="caption">{% if local_js.is_empty() %}The file is analysed on the computer that runs Emmy Noether.{% else %}The file is
+  analysed inside your browser. It is not sent anywhere, and the results are gone when you close or reload this page.{% endif %} If a device in the file has been
   imported before, its earlier data are replaced, so upload the complete history.</p>
   <div class="login-error" id="import-error" role="alert" {% if error.is_empty() %}hidden{% endif %}>{{ error }}</div>
-  <form method="post" action="/import" enctype="multipart/form-data" id="import-form">
+  <form method="post" action="{% if local_js.is_empty() %}/import{% else %}#{% endif %}" enctype="multipart/form-data" id="import-form">
     <label class="field"><span>CSV file</span>
       <input type="file" name="file" accept=".csv,.tsv,.txt,text/csv" required></label>
     <label class="field"><span>Platform</span>
@@ -29,6 +31,7 @@
         {% endfor %}
       </select></label>
     <button class="btn-primary" type="submit" id="import-submit">Import and analyse</button>
+    {% if sample %}<p class="caption">No file at hand? <button type="button" class="link-button" id="import-sample">Try synthetic ion-trap data</button></p>{% endif %}
   </form>
 </section>
 <section class="panel">
@@ -47,11 +50,12 @@ my_device,2026-01-31T06:00:00Z,0,readout_error,0.013</pre>
   {% endfor %}
   <p class="caption">Other quantities are accepted too and shown without a better/worse direction.</p>
 </section>
-<script>
+{% if local_js.is_empty() %}<script>
 document.getElementById('import-form').addEventListener('submit', function () {
   var b = document.getElementById('import-submit');
   b.textContent = 'Analysing…';
   b.classList.add('busy');
 });
 </script>
+{% else %}<script type="module" src="{{ local_js }}"></script>{% endif %}
 {% endblock %}

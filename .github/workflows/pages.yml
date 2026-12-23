@@ -9,6 +9,8 @@ on:
     paths:
       - "server/**"
       - "core/**"
+      - "wasm/**"
+      - "Cargo.lock"
       - "benchmarks/stage1/make_demo_data.py"
       - "benchmarks/stage1/make_demo_data_ion.py"
       - ".github/workflows/pages.yml"
@@ -29,6 +31,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-python@v5
         with:
@@ -45,12 +49,22 @@ jobs:
           python benchmarks/stage1/make_demo_data.py --out demo.csv
           python benchmarks/stage1/make_demo_data_ion.py --out demo_ion.csv
 
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.130 # same version as in wasm/Cargo.toml
+
+      - name: Build the analysis for the browser (upload page)
+        run: |
+          bash wasm/build.sh
+          cp demo_ion.csv wasm/pkg/sample.csv
+
       - name: Build app, analyse, export
         run: |
           cargo build --release -p emmy-noether-server
           ./target/release/emmy-noether --db demo.db import demo.csv
           ./target/release/emmy-noether --db demo.db import demo_ion.csv --profile trapped-ion
           ./target/release/emmy-noether --db demo.db export --out site \
+            --browser-import wasm/pkg \
             --banner "Demo with synthetic calibration data – no real device"
 
       - uses: actions/configure-pages@v5

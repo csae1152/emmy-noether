@@ -18,14 +18,22 @@ use crate::profiles::{Direction, ParamSpec, Transform};
 const SCHEMA_VERSION: i64 = 2;
 
 pub fn open(path: &std::path::Path) -> Result<Connection> {
-    let conn = Connection::open(path)?;
+    init(Connection::open(path)?, &path.display().to_string())
+}
+
+/// Database that lives only as long as the connection (browser build).
+pub fn open_in_memory() -> Result<Connection> {
+    init(Connection::open_in_memory()?, "")
+}
+
+fn init(conn: Connection, name: &str) -> Result<Connection> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version != SCHEMA_VERSION {
         let had_data: bool = conn
             .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'series'", [], |r| r.get::<_, i64>(0))
             .map(|n| n > 0)?;
         if had_data {
-            eprintln!("note: {} uses an older format and was reset; please import your data again", path.display());
+            eprintln!("note: {name} uses an older format and was reset; please import your data again");
         }
         conn.execute_batch(
             "DROP TABLE IF EXISTS series; DROP TABLE IF EXISTS events;

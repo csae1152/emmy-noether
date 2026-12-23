@@ -6,22 +6,13 @@
 //!     emmy-noether serve --db noether.db          # http://localhost:8080
 //!     emmy-noether export --db noether.db --out site   # static site
 
-mod analysis;
-mod auth;
-mod browser;
-mod db;
-mod export;
-mod import;
-mod launch;
-mod profiles;
-mod views;
-mod web;
 
 use std::io::ErrorKind;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use emmy_noether_server::{analysis, auth, browser, db, export, import, launch, profiles, site, web};
 
 #[derive(Parser)]
 #[command(name = "emmy-noether", version, about = "Calibration-history analytics for quantum processors")]
@@ -58,6 +49,10 @@ enum Cmd {
         /// Notice shown above the data on every page
         #[arg(long, default_value = "")]
         banner: String,
+        /// Folder with the browser build (see wasm/build.sh): adds an upload
+        /// page that analyses files inside the visitor's browser
+        #[arg(long, value_name = "DIR")]
+        browser_import: Option<PathBuf>,
         #[command(flatten)]
         login: LoginArgs,
     },
@@ -187,12 +182,14 @@ async fn run(cli: Cli, launched: bool) -> Result<()> {
             }
             println!("\nCustom profile: copy server/profiles/*.toml, edit, and pass its path to --profile.");
         }
-        Cmd::Export { out, banner, login } => {
+        Cmd::Export { out, banner, browser_import, login } => {
             let conn = db::open(&db_path(cli.db)?)?;
             let gate = (!login.no_login).then(|| auth::static_token(&login.user, &login.password));
-            let n = export::export(&conn, &out, &banner, gate.as_deref())?;
+            let signed = gate.is_some();
+            let options = site::Options { banner, gate, ..Default::default() };
+            let n = export::export(&conn, &out, options, browser_import.as_deref())?;
             println!("{n} files written to {}", out.display());
-            if gate.is_some() {
+            if signed {
                 println!("sign-in page: user '{}' (client-side check only – a static site is not access-controlled)", login.user);
             }
         }

@@ -6,3 +6,4 @@ benchmarks/stage1/results/
 *.db
 *.db-wal
 *.db-shm
+wasm/pkg/

@@ -15,11 +15,10 @@ use rusqlite::Connection;
 use serde::Deserialize;
 
 use crate::auth::{self, Auth};
-use crate::analysis::Settings;
 use crate::db;
+use crate::export::ASSETS;
 use crate::import;
 use crate::launch;
-use crate::profiles::Profile;
 use crate::views::{self, HasNav, Links};
 
 pub type Db = Arc<Mutex<Connection>>;
@@ -92,7 +91,7 @@ type Res<T> = Result<T, AppError>;
 fn page<T: Template + HasNav>(st: &AppState, mut t: T) -> Res<Html<String>> {
     if st.login {
         let nav = t.nav_mut();
-        *nav = std::mem::replace(nav, views::Nav::new(L, &[], "", "", "")).with_logout();
+        nav.logout_href = "/logout".into();
     }
     Ok(Html(t.render()?))
 }
@@ -198,13 +197,7 @@ async fn import_upload(State(st): State<AppState>, headers: HeaderMap, mut form:
 
     let (db, name, wanted) = (st.db.clone(), file.clone(), choice.clone());
     let result = tokio::task::spawn_blocking(move || {
-        let records = import::parse_csv(&data.unwrap_or_default())?;
-        let profile = match wanted.as_str() {
-            "auto" => Profile::detect(records.iter().map(|r| r.param.as_str())),
-            // only built-in names: a form must not be able to read files of the server
-            name => Profile::builtin(name).ok_or_else(|| anyhow::anyhow!("unknown platform '{name}'"))?,
-        };
-        import::run(&db, &name, &records, &profile, &Settings::default())
+        import::upload(&db, &name, &data.unwrap_or_default(), &wanted)
     })
     .await?;
     let conn = st.db.lock().unwrap();
@@ -242,15 +235,6 @@ async fn api_qubit(State(db): State<Db>, Path((backend, qubit)): Path<(String, i
 // Static assets (compiled into the binary)
 // ---------------------------------------------------------------------------
 
-/// Assets compiled into the binary: (file name, content, MIME type).
-pub const ASSETS: [(&str, &[u8], &str); 5] = [
-    ("gate.js", include_bytes!("../static/gate.js"), "text/javascript"),
-    ("emblem.svg", include_bytes!("../static/emblem.svg"), "image/svg+xml"),
-    ("echarts.min.js", include_bytes!("../static/echarts.min.js"), "text/javascript"),
-    ("app.js", include_bytes!("../static/app.js"), "text/javascript"),
-    ("app.css", include_bytes!("../static/app.css"), "text/css"),
-];
-
 async fn static_file(Path(file): Path<String>) -> Response {
     match ASSETS.iter().find(|(name, _, _)| *name == file) {
         Some((_, body, mime)) => {
@@ -263,6 +247,7 @@ async fn static_file(Path(file): Path<String>) -> Response {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::profiles::Profile;
     use axum::body::Body;
     use axum::http::Request;
     use http_body_util::BodyExt;
@@ -270,8 +255,7 @@ pub(crate) mod tests {
 
     pub(crate) fn demo_db() -> Connection {
         use crate::analysis::{analyse_all, events, Record, Settings};
-        use crate::profiles::Profile;
-        let d0 = chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+                let d0 = chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
         let mut recs = Vec::new();
         for q in 0..12 {
             let z = emmy_noether_core::generate_colored_noise(180, 0.7, q as u64);

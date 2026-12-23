@@ -38,6 +38,8 @@ emmy-noether/
 ├── server/                  Web app: calibration-history analytics (import,
 │                             level shifts, device-wide vs local, fleet view;
 │                             profiles for superconducting, ion-trap, neutral-atom)
+├── wasm/                    The same analysis inside the browser: upload page
+│                             of the static demo site (WebAssembly)
 ├── examples/
 │   └── noise_aware_dd_pass.py  Qiskit TransformationPass: replaces each idle
 │                             window by the DD sequence plan_dd_robust picks

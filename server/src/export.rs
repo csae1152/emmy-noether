@@ -9,26 +9,28 @@ use anyhow::{Context, Result};
 use askama::Template;
 use rusqlite::Connection;
 
-use crate::db;
-use crate::views::{self, slug, HasNav, LoginPage, Links};
-use crate::web::ASSETS;
+use crate::site::{self, Options};
+use crate::views::{self, Links, LoginPage};
 
 const L: Links = Links::Static;
 
-/// Renders a page; with a gate token the page gets the sign-in gate and a
-/// sign-out link.
-fn render<T: Template + HasNav>(mut t: T, gate: Option<&str>) -> Result<String> {
-    if let Some(token) = gate {
-        let nav = t.nav_mut();
-        *nav = std::mem::replace(nav, views::Nav::new(L, &[], "", "", "")).with_gate(token);
-    }
-    Ok(t.render()?)
-}
+/// Browser build of the analysis, made by `wasm/build.sh`.
+const WASM_FILES: [&str; 2] = ["emmy_noether_wasm.js", "emmy_noether_wasm_bg.wasm"];
+
+/// Assets compiled into the binary: (file name, content, MIME type).
+pub const ASSETS: [(&str, &[u8], &str); 6] = [
+    ("local.js", include_bytes!("../static/local.js"), "text/javascript"),
+    ("gate.js", include_bytes!("../static/gate.js"), "text/javascript"),
+    ("emblem.svg", include_bytes!("../static/emblem.svg"), "image/svg+xml"),
+    ("echarts.min.js", include_bytes!("../static/echarts.min.js"), "text/javascript"),
+    ("app.js", include_bytes!("../static/app.js"), "text/javascript"),
+    ("app.css", include_bytes!("../static/app.css"), "text/css"),
+];
 
 /// Writes the site to `out`; returns the number of files written.
-/// `gate`: SHA-256 token of the sign-in (see `auth::static_token`), or `None`
-/// for an open site.
-pub fn export(conn: &Connection, out: &Path, banner: &str, gate: Option<&str>) -> Result<usize> {
+/// `wasm`: folder with the browser build and, optionally, a `sample.csv`; adds
+/// the upload page.
+pub fn export(conn: &Connection, out: &Path, mut options: Options, wasm: Option<&Path>) -> Result<usize> {
     fs::create_dir_all(out.join("data")).with_context(|| format!("cannot create {}", out.display()))?;
     fs::create_dir_all(out.join("static"))?;
     let mut n = 0usize;
@@ -43,49 +45,35 @@ pub fn export(conn: &Connection, out: &Path, banner: &str, gate: Option<&str>) -
     }
     // GitHub Pages: serve files as they are, no Jekyll processing
     write(".nojekyll", b"")?;
-    if let Some(token) = gate {
+    if let Some(token) = &options.gate {
         write("login.html", LoginPage::new(L, "", "", "", token).render()?.as_bytes())?;
     }
-
-    let backends = db::backends(conn)?;
-    if backends.is_empty() {
-        write("index.html", render(views::empty(L, banner), gate)?.as_bytes())?;
-        return Ok(n);
+    if let Some(dir) = wasm {
+        for f in WASM_FILES {
+            let body = fs::read(dir.join(f)).with_context(|| format!("cannot read {f} in {} (run wasm/build.sh)", dir.display()))?;
+            write(&format!("static/{f}"), &body)?;
+        }
+        if let Ok(body) = fs::read(dir.join("sample.csv")) {
+            write("static/sample.csv", &body)?;
+            options.sample = true;
+        }
+        options.import = true;
+        let page = views::import_static(conn, "auto", "", None, options.sample)?;
+        write("import.html", site::page(page, &options)?.as_bytes())?;
     }
-    for backend in &backends {
-        let params: Vec<String> = db::params(conn, backend)?.into_iter().map(|p| p.param).collect();
-        // overview: one page per quantity, plus the default one without suffix
-        let default = render(views::overview(conn, L, banner, backend, None)?, gate)?;
-        write(&L.overview(backend, None), default.as_bytes())?;
-        if backend == &backends[0] {
-            write("index.html", default.as_bytes())?;
-        }
-        for p in &params {
-            write(&L.overview(backend, Some(p)), render(views::overview(conn, L, banner, backend, Some(p))?, gate)?.as_bytes())?;
-            write(
-                &format!("data/heatmap-{}-{}.json", slug(backend), slug(p)),
-                serde_json::to_string(&db::heatmap(conn, backend, p)?)?.as_bytes(),
-            )?;
-        }
-        write(&L.events(backend), render(views::events(conn, L, banner, backend)?, gate)?.as_bytes())?;
-        write(
-            &format!("data/events-{}.json", slug(backend)),
-            serde_json::to_string(&db::events(conn, backend)?)?.as_bytes(),
-        )?;
-        for q in db::qubits_of(conn, backend)? {
-            if let Some(page) = views::qubit(conn, L, banner, backend, q)? {
-                write(&L.qubit(backend, q), render(page, gate)?.as_bytes())?;
-                write(
-                    &format!("data/qubit-{}-{q}.json", slug(backend)),
-                    serde_json::to_string(&db::qubit_series(conn, backend, q)?)?.as_bytes(),
-                )?;
-            }
-        }
+
+    let files = site::files(conn)?;
+    match files.first() {
+        Some((_, first)) => write("index.html", site::render(conn, &options, first)?.as_bytes())?,
+        None => write("index.html", site::page(views::empty(L, &options.banner), &options)?.as_bytes())?,
+    }
+    for (name, file) in &files {
+        write(name, site::render(conn, &options, file)?.as_bytes())?;
     }
     Ok(n)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "server"))]
 mod tests {
     use super::*;
 
@@ -93,11 +81,19 @@ mod tests {
     fn every_local_link_points_to_a_written_file() {
         let conn = crate::web::tests::demo_db();
         let dir = tempfile::tempdir().unwrap();
-        let n = export(&conn, dir.path(), "Demo", Some("abc123")).unwrap();
+        let wasm = tempfile::tempdir().unwrap();
+        let options = || Options { banner: "Demo".into(), gate: Some("abc123".into()), ..Default::default() };
+        assert!(export(&conn, dir.path(), options(), Some(wasm.path())).is_err(), "browser build missing");
+        for f in WASM_FILES.iter().chain(&["sample.csv"]) {
+            fs::write(wasm.path().join(f), b"x").unwrap();
+        }
+        let n = export(&conn, dir.path(), options(), Some(wasm.path())).unwrap();
         assert!(n > 20);
         let index = fs::read_to_string(dir.path().join("index.html")).unwrap();
         assert!(index.contains("Demo") && index.contains("static/app.css"));
         assert!(index.contains("static/gate.js") && index.contains("content=\"abc123\""));
+        let import = fs::read_to_string(dir.path().join("import.html")).unwrap();
+        assert!(index.contains("href=\"import.html\"") && import.contains("static/local.js") && import.contains("import-sample"));
         let login = fs::read_to_string(dir.path().join("login.html")).unwrap();
         assert!(!login.contains("class=\"notice\"") && index.contains("class=\"notice\""));
         assert!(login.contains("id=\"username\"") && login.contains("type=\"password\""));
