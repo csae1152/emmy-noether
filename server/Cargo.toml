@@ -1,6 +1,6 @@
 [package]
 name = "emmy-noether-server"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 description = "Calibration-history analytics web app: level shifts, synchronous vs local events, fleet overview"
 license = "MIT"

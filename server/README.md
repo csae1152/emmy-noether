@@ -1,4 +1,4 @@
-# emmy-noether – calibration-history web app (v0.4, demo)
+# emmy-noether – calibration-history web app (v0.5, demo)
 
 Reads the calibration history of a quantum processor, finds level shifts,
 separates device-wide events from local qubit anomalies, and shows the fleet
