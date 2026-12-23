@@ -134,7 +134,7 @@ pub struct LoginForm {
 }
 
 fn login_page(next: &str, error: &str, username: &str) -> Response {
-    let page = LoginPage::new(Links::Server, "", next, error, username, "");
+    let page = LoginPage::new(Links::Server, next, error, username, "");
     match page.render() {
         Ok(html) => Html(html).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),

@@ -55,7 +55,7 @@ enum Cmd {
         /// Output directory
         #[arg(long, default_value = "site")]
         out: PathBuf,
-        /// Notice shown at the top of every page
+        /// Notice shown above the data on every page
         #[arg(long, default_value = "")]
         banner: String,
         #[command(flatten)]

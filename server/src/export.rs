@@ -44,7 +44,7 @@ pub fn export(conn: &Connection, out: &Path, banner: &str, gate: Option<&str>) -
     // GitHub Pages: serve files as they are, no Jekyll processing
     write(".nojekyll", b"")?;
     if let Some(token) = gate {
-        write("login.html", LoginPage::new(L, banner, "", "", "", token).render()?.as_bytes())?;
+        write("login.html", LoginPage::new(L, "", "", "", token).render()?.as_bytes())?;
     }
 
     let backends = db::backends(conn)?;
@@ -99,6 +99,7 @@ mod tests {
         assert!(index.contains("Demo") && index.contains("static/app.css"));
         assert!(index.contains("static/gate.js") && index.contains("content=\"abc123\""));
         let login = fs::read_to_string(dir.path().join("login.html")).unwrap();
+        assert!(!login.contains("class=\"notice\"") && index.contains("class=\"notice\""));
         assert!(login.contains("id=\"username\"") && login.contains("type=\"password\""));
         // `login.html?signout` is a valid target too
         let strip = |t: &str| t.split(['?', '#']).next().unwrap().to_string();

@@ -105,7 +105,7 @@ pub struct Nav {
     pub css: String,
     pub echarts_js: String,
     pub app_js: String,
-    /// Optional notice shown above every page (e.g. "demo with synthetic data").
+    /// Optional notice shown above the data on every page (e.g. "demo with synthetic data").
     pub banner: String,
     /// Sign-out link; empty when sign-in is off.
     pub logout_href: String,
@@ -204,7 +204,6 @@ pub struct LoginPage {
     pub css: String,
     pub emblem: String,
     pub gate_js: String,
-    pub banner: String,
     pub next: String,
     pub error: String,
     pub username: String,
@@ -213,12 +212,11 @@ pub struct LoginPage {
 }
 
 impl LoginPage {
-    pub fn new(links: Links, banner: &str, next: &str, error: &str, username: &str, gate_token: &str) -> LoginPage {
+    pub fn new(links: Links, next: &str, error: &str, username: &str, gate_token: &str) -> LoginPage {
         LoginPage {
             css: links.asset("app.css"),
             emblem: links.asset("emblem.svg"),
             gate_js: if links == Links::Static { links.asset("gate.js") } else { String::new() },
-            banner: banner.into(),
             next: next.into(),
             error: error.into(),
             username: username.into(),
