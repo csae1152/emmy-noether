@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}Assign columns{% endblock %}
+{% block content %}
+<h1>Assign columns</h1>
+<p class="lead">{% if standard %}<strong>{{ file }}</strong> has the standard columns. Change them or the units here if needed.
+{% else %}<strong>{{ file }}</strong> does not use the standard columns. Check what was recognised, then import.{% endif %}</p>
+<div class="login-error" id="import-error" role="alert" {% if error.is_empty() %}hidden{% endif %}>{{ error }}</div>
+<form method="post" action="{% if local_js.is_empty() %}/import/assign{% else %}#{% endif %}" data-assign>
+<input type="hidden" name="upload" value="{{ upload }}">
+<input type="hidden" name="header" value="{{ header_key }}">
+<section class="panel">
+  <h2>Structure</h2>
+  <div class="assign-grid">
+    {% if sheets.len() > 1 %}
+    <label class="field"><span>Worksheet</span>
+      <select name="sheet" data-refresh>{% for s in sheets %}<option {% if *s == sheet %}selected{% endif %}>{{ s }}</option>{% endfor %}</select></label>
+    {% else %}<input type="hidden" name="sheet" value="{{ sheet }}">{% endif %}
+    <label class="field"><span>Quantities</span>
+      <select name="layout" data-refresh>
+        <option value="wide" {% if !long %}selected{% endif %}>One column per quantity</option>
+        <option value="long" {% if long %}selected{% endif %}>One row per value</option>
+      </select></label>
+    {% for f in fields %}
+    <label class="field"><span>{{ f.label }}</span>
+      <select name="{{ f.name }}" data-refresh>
+        {% for o in f.options %}<option value="{{ o.href }}" {% if o.selected %}selected{% endif %}>{{ o.label }}</option>{% endfor %}
+      </select></label>
+    {% endfor %}
+    {% if fixed_device %}
+    <label class="field"><span>Name of the device</span><input name="device_name" value="{{ device_name }}"></label>
+    {% else %}<input type="hidden" name="device_name" value="{{ device_name }}">{% endif %}
+    <label class="field"><span>Platform</span>
+      <select name="profile">
+        <option value="auto">Detect from the quantities</option>
+        {% for p in profiles %}<option value="{{ p.name }}" {% if p.name == selected %}selected{% endif %}>{{ p.name }}</option>{% endfor %}
+      </select></label>
+  </div>
+  <button class="btn-secondary" name="action" value="refresh" data-busy="Updating…">Update quantities</button>
+</section>
+<section class="panel">
+  <h2>Quantities</h2>
+  {% if rows.is_empty() %}<p class="caption">No quantities found with this structure.</p>{% else %}
+  <p class="caption">Typical value is the median in the file. Units marked “please check” were inferred from the size of the values.</p>
+  <div class="scroll"><table class="data assign">
+    <thead><tr><th>In the file</th><th class="num">Typical value</th><th>Import as</th><th>Unit in the file</th></tr></thead>
+    <tbody>
+    {% for q in rows %}
+    <tr>
+      <td>{{ q.key }}{% if q.n_qubits > 0 %} <span class="hint">{{ q.n_qubits }} qubits</span>{% endif %}<input type="hidden" name="source" value="{{ q.key }}"></td>
+      <td class="num">{{ q.typical }}</td>
+      <td><select name="to" aria-label="Import {{ q.key }} as">
+        <option value="">Do not import</option>
+        <option value="=" {% if q.to == "=" %}selected{% endif %}>Keep the name</option>
+        {% for (name, label) in params %}<option value="{{ name }}" {% if *name == q.to %}selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select></td>
+      <td><select name="unit" aria-label="Unit of {{ q.key }}">
+        {% for u in units %}<option value="{{ u.key }}" {% if u.key == q.unit %}selected{% endif %}>{{ u.label }}</option>{% endfor %}
+      </select>{% if q.check %} <span class="check">please check</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+    </tbody></table></div>
+  {% endif %}
+  <p class="import-links"><button class="btn-primary" name="action" value="import" data-busy="Analysing…">Import and analyse</button>
+    <a class="btn-secondary" href="{{ nav.import_href }}">Choose another file</a></p>
+</section>
+<section class="panel">
+  <h2>First rows of the file</h2>
+  <div class="scroll"><table class="data preview">
+    <thead><tr>{% for h in header %}<th>{{ h }}</th>{% endfor %}</tr></thead>
+    <tbody>{% for r in preview %}<tr>{% for c in r %}<td>{{ c }}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div>
+</section>
+</form>
+{% endblock %}

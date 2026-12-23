@@ -24,7 +24,7 @@ function route() {
   else show(importPage);
 }
 function open(name) {
-  if (location.hash === '#' + name) route();
+  if (location.hash.slice(1) === name) route();
   else location.hash = name;
 }
 function fail(text) {
@@ -43,45 +43,49 @@ for (const type of ['click', 'auxclick']) {
     if (e.button > 1) return;
     const href = e.target.closest?.('a[href]')?.getAttribute('href');
     if (href && site?.has(href)) { e.preventDefault(); open(href); }
-    else if (href === 'import.html') { e.preventDefault(); open(''); }
+    else if (href === 'import.html' && site) { e.preventDefault(); importPage = site.uploadPage(); open(''); }
   });
 }
 window.addEventListener('hashchange', route);
 if (location.hash) history.replaceState(null, '', location.pathname); // reloaded: the data are gone
 
-async function run(button, load) {
-  const label = button.textContent;
-  button.textContent = 'Analysing…';
-  button.classList.add('busy');
+// `step` gets the analysis and returns the next page
+async function run(button, step) {
   try {
-    const { name, bytes, profile } = await load();
     const s = await ready;
     await new Promise(r => setTimeout(r, 30)); // let the button repaint
-    importPage = s.importCsv(bytes, name, profile);
+    importPage = await step(s);
     site = s;
-    route();
+    open('');
   } catch (e) {
     fail(e instanceof WebAssembly.RuntimeError
       ? 'The analysis stopped unexpectedly. Reload the page; for very large files use the downloadable program.'
       : `Import failed: ${e.message || e}`);
-    button.textContent = label;
-    button.classList.remove('busy');
+    if (button?.dataset.label) EN.idle(button);
   }
 }
 document.addEventListener('submit', e => {
-  if (e.target.id !== 'import-form') return;
-  e.preventDefault();
-  const file = e.target.elements.file.files[0];
-  const profile = e.target.elements.profile.value;
-  if (!file) return fail('Choose a CSV file.');
-  if (file.size > MAX_MB * 1024 * 1024) return fail(`The file is larger than ${MAX_MB} MB. Use the downloadable program instead.`);
-  run(document.getElementById('import-submit'), async () => ({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()), profile }));
+  const form = e.target;
+  if (form.matches('[data-assign]')) {
+    e.preventDefault();
+    const fields = new URLSearchParams(new FormData(form, e.submitter)).toString();
+    run(e.submitter, s => s.assign(fields));
+  } else if (form.id === 'import-form') {
+    e.preventDefault();
+    const file = form.elements.file.files[0];
+    const profile = form.elements.profile.value;
+    if (file && file.size > MAX_MB * 1024 * 1024) {
+      EN.idle(e.submitter);
+      return fail(`The file is larger than ${MAX_MB} MB. Use the downloadable program instead.`);
+    }
+    run(e.submitter, async s => s.importFile(new Uint8Array(await file.arrayBuffer()), file.name, profile));
+  }
 });
 document.addEventListener('click', e => {
   if (e.target.id !== 'import-sample') return;
-  run(e.target, async () => {
+  run(null, async s => {
     const r = await fetch('static/sample.csv');
     if (!r.ok) throw new Error('the sample file could not be loaded');
-    return { name: 'sample.csv', bytes: new Uint8Array(await r.arrayBuffer()), profile: 'auto' };
+    return s.importFile(new Uint8Array(await r.arrayBuffer()), 'sample.csv', 'auto');
   });
 });

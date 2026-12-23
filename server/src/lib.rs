@@ -9,8 +9,10 @@ pub mod analysis;
 pub mod db;
 pub mod export;
 pub mod import;
+pub mod mapping;
 pub mod profiles;
 pub mod site;
+pub mod table;
 pub mod views;
 
 #[cfg(feature = "server")]

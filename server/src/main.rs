@@ -27,7 +27,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Analyse a calibration CSV (backend, calibrated_at, qubit, param, value)
+    /// Analyse a CSV or Excel file (backend, calibrated_at, qubit, param, value)
     /// and store the results; replaces earlier data of the same backends.
     Import {
         csv: PathBuf,
@@ -147,7 +147,7 @@ async fn run(cli: Cli, launched: bool) -> Result<()> {
             }
             let t = std::time::Instant::now();
             let data = std::fs::read(&csv).with_context(|| format!("cannot open {}", csv.display()))?;
-            let records = import::parse_csv(&data).with_context(|| format!("cannot read {}", csv.display()))?;
+            let records = import::parse_file(&data).with_context(|| format!("cannot read {}", csv.display()))?;
             let prof = match profile.as_str() {
                 "auto" => profiles::Profile::detect(records.iter().map(|r| r.param.as_str())),
                 p => profiles::Profile::load(p)?,
@@ -167,6 +167,9 @@ async fn run(cli: Cli, launched: bool) -> Result<()> {
             );
             if !s.unknown.is_empty() {
                 println!("note: quantities not in profile '{}' were analysed without direction: {}", s.profile, s.unknown.join(", "));
+            }
+            for w in &s.warnings {
+                println!("warning: {w}");
             }
             if !s.skipped.is_empty() {
                 println!("note: no usable values for: {}", s.skipped.join(", "));

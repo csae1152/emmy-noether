@@ -48,9 +48,7 @@ impl Auth {
     }
 
     fn open_session(&self) -> String {
-        let mut bytes = [0u8; 32];
-        getrandom::getrandom(&mut bytes).expect("no OS random source");
-        let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let token = random_token();
         let mut s = self.sessions.lock().unwrap();
         let now = Instant::now();
         s.retain(|_, t| now.duration_since(*t) < SESSION_TTL);
@@ -69,6 +67,12 @@ impl Auth {
             self.sessions.lock().unwrap().remove(token);
         }
     }
+}
+
+pub fn random_token() -> String {
+    let mut bytes = [0u8; 32];
+    getrandom::getrandom(&mut bytes).expect("no OS random source");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {

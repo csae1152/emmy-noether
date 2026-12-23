@@ -7,7 +7,8 @@ START
 
 The web interface opens in your browser (http://127.0.0.1:8080).
 Sign in with user "emmynoether" and password "emmynoether".
-Then choose "Import data" and upload a CSV file; the page explains the format.
+Then choose "Import data" and upload a CSV or Excel file. If its columns are not
+recognised, you can assign them in the next step.
 
 Keep the program window open while you work. Closing it stops the program.
 

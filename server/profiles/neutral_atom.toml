@@ -48,6 +48,7 @@ transform = "none"
 direction = "neutral"
 unit = "MHz"
 scale = 1e-6
+plausible = [1e3, 1e9]
 
 [[param]]
 name = "t2"
@@ -56,3 +57,4 @@ transform = "log"
 direction = "higher_is_better"
 unit = "ms"
 scale = 1e3
+plausible = [1e-6, 1e3]

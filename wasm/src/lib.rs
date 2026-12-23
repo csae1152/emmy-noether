@@ -5,8 +5,9 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use emmy_noether_server::import::{self, Step, Upload};
 use emmy_noether_server::site::{self, File, Options};
-use emmy_noether_server::{db, import, views};
+use emmy_noether_server::{db, views};
 use rusqlite::Connection;
 use wasm_bindgen::prelude::*;
 
@@ -22,6 +23,8 @@ pub struct Site {
     db: Mutex<Connection>,
     files: HashMap<String, File>,
     options: Options,
+    /// The latest file, for the assignment of its columns.
+    upload: Upload,
 }
 
 #[wasm_bindgen]
@@ -31,25 +34,29 @@ impl Site {
     pub fn new(gate: Option<String>, sample: bool) -> Result<Site, JsError> {
         let conn = db::open_in_memory().map_err(js_err)?;
         let options = Options { banner: NOTICE.into(), gate, import: true, sample };
-        Ok(Site { db: Mutex::new(conn), files: HashMap::new(), options })
+        Ok(Site { db: Mutex::new(conn), files: HashMap::new(), options, upload: Upload { name: String::new(), data: Vec::new() } })
     }
 
-    /// Imports a CSV and returns the upload page with the result or the error.
-    #[wasm_bindgen(js_name = importCsv)]
-    pub fn import_csv(&mut self, data: &[u8], name: &str, profile: &str) -> Result<String, JsError> {
-        let result = import::upload(&self.db, name, data, profile);
-        let conn = self.db.lock().unwrap();
-        let page = match result {
-            Ok(s) => {
-                let sample = self.options.sample && name == "sample.csv";
-                self.options.banner = if sample { SAMPLE_NOTICE } else { NOTICE }.into();
-                self.files = site::files(&conn).map_err(js_err)?.into_iter().collect();
-                views::import_static(&conn, "auto", "", Some((name.into(), s)), self.options.sample)
-            }
-            Err(e) => {
-                views::import_static(&conn, profile, &format!("{name} was not imported: {e:#}"), None, self.options.sample)
-            }
-        };
+    /// Imports a file; returns the next page: result, assignment of the
+    /// columns, or the upload page with the error.
+    #[wasm_bindgen(js_name = importFile)]
+    pub fn import_file(&mut self, data: Vec<u8>, name: &str, profile: &str) -> Result<String, JsError> {
+        self.upload = Upload { name: name.into(), data };
+        let step = import::start(&self.db, &self.upload, profile);
+        self.next_page(step, profile)
+    }
+
+    /// Submits the assignment form (URL-encoded).
+    pub fn assign(&mut self, form: &str) -> Result<String, JsError> {
+        let form: Vec<(String, String)> = form_urlencoded::parse(form.as_bytes()).into_owned().collect();
+        let step = import::assign(&self.db, &self.upload, &form);
+        self.next_page(step, "auto")
+    }
+
+    /// Empty upload page.
+    #[wasm_bindgen(js_name = uploadPage)]
+    pub fn upload_page(&self) -> Result<String, JsError> {
+        let page = views::import_static(&self.db.lock().unwrap(), "auto", "", None, self.options.sample);
         site::page(page.map_err(js_err)?, &self.options).map_err(js_err)
     }
 
@@ -61,5 +68,30 @@ impl Site {
 
     pub fn has(&self, name: &str) -> bool {
         self.files.contains_key(name)
+    }
+}
+
+impl Site {
+    fn next_page(&mut self, step: anyhow::Result<Step>, profile: &str) -> Result<String, JsError> {
+        let conn = self.db.lock().unwrap();
+        let name = &self.upload.name;
+        let import = |selected: &str, error: &str, done| views::import_static(&conn, selected, error, done, self.options.sample);
+        let page = match step {
+            Ok(Step::Done(s)) => {
+                let sample = self.options.sample && name == "sample.csv";
+                self.files = site::files(&conn).map_err(js_err)?.into_iter().collect();
+                let mut p = import("auto", "", Some((name.clone(), s))).map_err(js_err)?;
+                p.upload = "local".into();
+                self.options.banner = if sample { SAMPLE_NOTICE } else { NOTICE }.into();
+                site::page(p, &self.options)
+            }
+            Ok(Step::Assign(a)) => {
+                views::assign(&conn, views::Links::Static, name, "local", &a).and_then(|p| site::page(p, &self.options))
+            }
+            Err(e) => {
+                import(profile, &format!("{name} was not imported: {e:#}"), None).and_then(|p| site::page(p, &self.options))
+            }
+        };
+        page.map_err(js_err)
     }
 }

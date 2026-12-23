@@ -13,6 +13,7 @@ refine_shifts = false   # off: keeps results identical to the Stage 1 analysis
 #            logit (probabilities and fidelities), none (frequencies, offsets)
 # direction: higher_is_better | lower_is_better | neutral (drift either way matters)
 # scale and unit only affect display (value * scale, shown with unit)
+# plausible: usual range of the values in the file, to notice a wrong unit
 
 [[param]]
 name = "t1"
@@ -21,6 +22,7 @@ transform = "log"
 direction = "higher_is_better"
 unit = "µs"
 scale = 1e6
+plausible = [1e-7, 0.05]
 
 [[param]]
 name = "t2"
@@ -29,6 +31,7 @@ transform = "log"
 direction = "higher_is_better"
 unit = "µs"
 scale = 1e6
+plausible = [1e-7, 0.05]
 
 [[param]]
 name = "readout_error"
@@ -61,3 +64,4 @@ transform = "none"
 direction = "neutral"
 unit = "GHz"
 scale = 1e-9
+plausible = [1e8, 5e10]

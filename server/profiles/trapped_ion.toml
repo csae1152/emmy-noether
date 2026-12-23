@@ -56,6 +56,7 @@ transform = "none"
 direction = "neutral"
 unit = "kHz"
 scale = 1e-3
+plausible = [1e2, 1e9]
 
 [[param]]
 name = "qubit_frequency_offset"
@@ -78,3 +79,4 @@ transform = "log"
 direction = "higher_is_better"
 unit = "ms"
 scale = 1e3
+plausible = [1e-5, 1e4]

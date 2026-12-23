@@ -12,7 +12,11 @@
   {% if !s.replaced.is_empty() %}<p>Earlier data replaced: {{ s.replaced.join(", ") }}.</p>{% endif %}
   {% if !s.unknown.is_empty() %}<p>Not part of this profile, analysed without better/worse: {{ s.unknown.join(", ") }}.</p>{% endif %}
   {% if !s.skipped.is_empty() %}<p>Not analysed, no usable values: {{ s.skipped.join(", ") }}.</p>{% endif %}
+  {% for w in s.warnings %}<p class="login-error">{{ w }}</p>{% endfor %}
   <p class="import-links">{% for (name, href) in results %}<a class="btn-primary" href="{{ href }}">Open {{ name }}</a>{% endfor %}</p>
+  {% if !upload.is_empty() %}<form method="post" action="{% if local_js.is_empty() %}/import/assign{% else %}#{% endif %}" data-assign>
+    <input type="hidden" name="upload" value="{{ upload }}"><input type="hidden" name="profile" value="auto">
+    <button class="link-button" name="action" value="show">Change columns or units of this file</button></form>{% endif %}
 </section>
 {% endif %}
 <section class="panel">
@@ -22,22 +26,24 @@
   imported before, its earlier data are replaced, so upload the complete history.</p>
   <div class="login-error" id="import-error" role="alert" {% if error.is_empty() %}hidden{% endif %}>{{ error }}</div>
   <form method="post" action="{% if local_js.is_empty() %}/import{% else %}#{% endif %}" enctype="multipart/form-data" id="import-form">
-    <label class="field"><span>CSV file</span>
-      <input type="file" name="file" accept=".csv,.tsv,.txt,text/csv" required></label>
+    <label class="field"><span>CSV or Excel file</span>
+      <input type="file" name="file" accept=".csv,.tsv,.txt,.xlsx,.xls,.ods,text/csv" required></label>
     <label class="field"><span>Platform</span>
       <select name="profile">
         <option value="auto">Detect from the quantities in the file</option>
         {% for p in profiles %}<option value="{{ p.name }}" {% if p.name == selected %}selected{% endif %}>{{ p.description }}</option>
         {% endfor %}
       </select></label>
-    <button class="btn-primary" type="submit" id="import-submit">Import and analyse</button>
+    <button class="btn-primary" type="submit" id="import-submit" data-busy="Analysing…">Import and analyse</button>
     {% if sample %}<p class="caption">No file at hand? <button type="button" class="link-button" id="import-sample">Try synthetic ion-trap data</button></p>{% endif %}
   </form>
 </section>
 <section class="panel">
   <h2>File format</h2>
-  <p class="caption">One row per qubit, quantity and calibration time, with these column names in the first line.
-  Comma, semicolon and tab all work as separators. Times without a time zone are read as UTC.</p>
+  <p class="caption">CSV (comma, semicolon or tab), Excel (.xlsx, .xls) or OpenDocument (.ods). Every row needs a calibration time;
+  times without a time zone are read as UTC. If your columns differ from the ones below, you can assign them and their
+  units in the next step.</p>
+  <p class="caption">Files with these column names are imported right away, values in the units listed below:</p>
   <pre>backend,calibrated_at,qubit,param,value
 my_device,2026-01-31T06:00:00Z,0,t1,0.000182
 my_device,2026-01-31T06:00:00Z,0,readout_error,0.013</pre>
@@ -50,12 +56,5 @@ my_device,2026-01-31T06:00:00Z,0,readout_error,0.013</pre>
   {% endfor %}
   <p class="caption">Other quantities are accepted too and shown without a better/worse direction.</p>
 </section>
-{% if local_js.is_empty() %}<script>
-document.getElementById('import-form').addEventListener('submit', function () {
-  var b = document.getElementById('import-submit');
-  b.textContent = 'Analysing…';
-  b.classList.add('busy');
-});
-</script>
-{% else %}<script type="module" src="{{ local_js }}"></script>{% endif %}
+{% if !local_js.is_empty() %}<script type="module" src="{{ local_js }}"></script>{% endif %}
 {% endblock %}

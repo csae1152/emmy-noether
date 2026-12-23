@@ -1,4 +1,4 @@
-# emmy-noether – calibration-history web app (v0.3, demo)
+# emmy-noether – calibration-history web app (v0.4, demo)
 
 Reads the calibration history of a quantum processor, finds level shifts,
 separates device-wide events from local qubit anomalies, and shows the fleet
@@ -41,13 +41,32 @@ choose a CSV file and, if needed, the platform. If the program is already
 running, a second start only opens the browser; if port 8080 is taken by
 another program, a free port is used.
 
-The CSV needs the columns `backend, calibrated_at, qubit, param, value` (the
-format of `benchmarks/stage1/fetch_ibm_history.py`). Column order and
-additional columns do not matter; comma, semicolon and tab work as separators,
-and with semicolon or tab a decimal comma is fine too. The import page lists
-the quantities and units of each platform. An import replaces the earlier data
-of the devices in the file. Uploads are limited to 256 MB; larger files go
-through the command line.
+**File formats:** CSV (comma, semicolon or tab; decimal comma with the latter
+two; UTF-8, UTF-16 or Latin-1), Excel (`.xlsx`, `.xls`) and OpenDocument
+(`.ods`). Files with the columns `backend, calibrated_at, qubit, param, value`
+(the format of `benchmarks/stage1/fetch_ibm_history.py`, any order, extra
+columns allowed) are imported right away; the import page lists the quantities
+and units.
+
+All other files lead to a page where the columns and units are assigned. The
+program proposes an assignment from the names and the size of the values. It
+handles three layouts:
+
+| Layout | Example |
+|---|---|
+| one row per value | `device, timestamp, qubit, metric, value` |
+| one row per qubit and time | `Date, Qubit, T1 (us), Readout error (%)` |
+| one row per time | `Date, T1 Q0 (us), T1 Q1 (us)` |
+
+Units (s to ns, Hz to GHz, %) are converted on import. A typical value outside
+the usual range of a quantity leads to a warning, e.g. T1 in microseconds in a
+column declared as seconds. Every row needs a calibration time: ISO dates,
+`31.01.2026 06:00`, `1/31/2026 6:00 PM` (only if day and month can be told
+apart), Unix time or Excel dates.
+
+An import replaces the earlier data of the devices in the file. Uploads are
+limited to 256 MB; larger files go through the command line, which accepts the
+standard columns only.
 
 The database is `noether.db` in the user's data folder:
 
@@ -207,6 +226,7 @@ pilot partner shows which of them matter.
 |---|---|
 | `src/auth.rs`, `templates/login.html`, `static/gate.js` | Sign-in: sessions, middleware, sign-in page, static-site gate |
 | `src/site.rs`, `static/local.js`, `../wasm/` | Pages by file name; upload page that runs in the browser |
+| `src/table.rs`, `src/mapping.rs`, `templates/assign.html` | Reading CSV and spreadsheets; assignment of columns and units |
 | `src/import.rs`, `templates/import.html` | CSV reading and import, shared by command line and upload page |
 | `src/launch.rs` | Start without a command: database folder, detection of a running instance |
 | `src/browser.rs` | Opens the default browser on `serve` |

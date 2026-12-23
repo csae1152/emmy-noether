@@ -16,11 +16,25 @@
     fetchJson: url => fetch(url).then(r => { if (!r.ok) throw new Error(r.statusText); return r.json(); }),
     go: url => { location.href = url; },
     render,
+    idle: b => { b.textContent = b.dataset.label; b.classList.remove('busy'); },
   };
   const get = url => EN.fetchJson(url);
   let charts = [];
   window.addEventListener('resize', () => charts.forEach(c => c.resize()));
-  document.addEventListener('change', e => { if (e.target.matches('select[data-nav]')) EN.go(e.target.value); });
+  document.addEventListener('change', e => {
+    if (e.target.matches('select[data-nav]')) EN.go(e.target.value);
+    // another structure changes which quantities there are
+    if (e.target.matches('select[data-refresh]')) e.target.form.requestSubmit(e.target.form.querySelector('[value="refresh"]'));
+  });
+  document.addEventListener('submit', e => {
+    const b = e.submitter;
+    if (!b?.dataset.busy) return;
+    b.dataset.label = b.textContent;
+    b.textContent = b.dataset.busy;
+    b.classList.add('busy');
+  });
+  // back button: the browser may show the page as it was left
+  window.addEventListener('pageshow', e => { if (e.persisted) document.querySelectorAll('.busy').forEach(EN.idle); });
   const mount = el => { const c = echarts.init(el, null, { renderer: 'canvas' }); charts.push(c); return c; };
 
   // draws the charts of the page currently in the document

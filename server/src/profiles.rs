@@ -113,6 +113,10 @@ pub struct ParamSpec {
     pub unit: String,
     #[serde(default = "one")]
     pub scale: f64,
+    /// Range of typical values (before `scale`); a median outside means that
+    /// the file probably uses another unit.
+    #[serde(default)]
+    pub plausible: Option<[f64; 2]>,
 }
 
 fn default_transform() -> Transform {
@@ -136,6 +140,11 @@ impl ParamSpec {
         }
     }
 
+    /// Range for the unit check; fractions are always within 0 and 1.
+    pub fn plausible_range(&self) -> Option<[f64; 2]> {
+        self.plausible.or((self.unit.is_empty() && self.transform != Transform::None).then_some([0.0, 1.0]))
+    }
+
     /// Spec for a quantity the profile does not know: shown as it is.
     pub fn unknown(name: &str) -> ParamSpec {
         ParamSpec {
@@ -145,6 +154,7 @@ impl ParamSpec {
             direction: Direction::Neutral,
             unit: String::new(),
             scale: 1.0,
+            plausible: None,
         }
     }
 }

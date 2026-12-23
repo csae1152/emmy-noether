@@ -2,10 +2,11 @@
 //! browser by ECharts from small JSON endpoints. All assets are compiled into
 //! the binary, so the app runs without internet access.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use askama::Template;
-use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Form, Multipart, Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::extract::FromRef;
@@ -17,7 +18,7 @@ use serde::Deserialize;
 use crate::auth::{self, Auth};
 use crate::db;
 use crate::export::ASSETS;
-use crate::import;
+use crate::import::{self, Step, Upload};
 use crate::launch;
 use crate::views::{self, HasNav, Links};
 
@@ -28,7 +29,13 @@ pub struct AppState {
     db: Db,
     auth: Auth,
     login: bool,
+    uploads: Uploads,
 }
+
+/// Latest uploads by random key, kept in memory so that their columns can be
+/// assigned in a second step.
+type Uploads = Arc<Mutex<VecDeque<(String, Arc<Upload>)>>>;
+const KEEP_UPLOADS: usize = 3;
 
 impl FromRef<AppState> for Db {
     fn from_ref(s: &AppState) -> Db {
@@ -48,12 +55,13 @@ const MAX_UPLOAD: usize = 256 * 1024 * 1024;
 /// `auth = None` serves without sign-in (tests, or `serve --no-login`).
 pub fn router(conn: Connection, auth: Option<Auth>) -> Router {
     let login = auth.is_some();
-    let state = AppState { db: Arc::new(Mutex::new(conn)), auth: auth.unwrap_or_else(|| Auth::new("", "")), login };
+    let state = AppState { db: Arc::new(Mutex::new(conn)), auth: auth.unwrap_or_else(|| Auth::new("", "")), login, uploads: Uploads::default() };
     let mut r = Router::new()
         .route("/", get(overview))
         .route("/events", get(events_page))
         .route("/qubit/{backend}/{qubit}", get(qubit_page))
         .route("/import", get(import_page).post(import_upload).layer(DefaultBodyLimit::max(MAX_UPLOAD)))
+        .route("/import/assign", get(import_page).post(import_assign))
         .route("/health", get(|| async { launch::HEALTH }))
         .route("/api/heatmap", get(api_heatmap))
         .route("/api/events", get(api_events))
@@ -188,24 +196,57 @@ async fn import_upload(State(st): State<AppState>, headers: HeaderMap, mut form:
         }
         (Some(e), _) => Some((StatusCode::BAD_REQUEST, format!("The upload was interrupted: {e}"))),
         (None, Some(d)) if !d.is_empty() => None,
-        _ => Some((StatusCode::BAD_REQUEST, "Choose a CSV file with data.".into())),
+        _ => Some((StatusCode::BAD_REQUEST, "Choose a CSV or Excel file with data.".into())),
     };
     if let Some((status, msg)) = error {
         let conn = st.db.lock().unwrap();
         return Ok((status, page(&st, views::import(&conn, &choice, &msg, None)?)?).into_response());
     }
 
-    let (db, name, wanted) = (st.db.clone(), file.clone(), choice.clone());
-    let result = tokio::task::spawn_blocking(move || {
-        import::upload(&db, &name, &data.unwrap_or_default(), &wanted)
-    })
-    .await?;
+    let key = auth::random_token();
+    let up = Arc::new(Upload { name: file, data: data.map(|d| d.to_vec()).unwrap_or_default() });
+    {
+        let mut kept = st.uploads.lock().unwrap();
+        kept.push_front((key.clone(), up.clone()));
+        kept.truncate(KEEP_UPLOADS);
+    }
+    let (db, u, wanted) = (st.db.clone(), up.clone(), choice.clone());
+    let result = tokio::task::spawn_blocking(move || import::start(&db, &u, &wanted)).await?;
+    import_step(&st, &up, &key, &choice, result)
+}
+
+async fn import_assign(State(st): State<AppState>, headers: HeaderMap, Form(form): Form<Vec<(String, String)>>) -> Res<Response> {
+    if from_other_site(&headers) {
+        return Ok((StatusCode::FORBIDDEN, "import refused: the request came from another web site").into_response());
+    }
+    let key = form.iter().find(|(k, _)| k == "upload").map(|(_, v)| v.clone()).unwrap_or_default();
+    let up = st.uploads.lock().unwrap().iter().find(|(k, _)| *k == key).map(|(_, u)| u.clone());
+    let Some(up) = up else {
+        let conn = st.db.lock().unwrap();
+        let p = views::import(&conn, "auto", "This file is no longer available. Please upload it again.", None)?;
+        return Ok((StatusCode::GONE, page(&st, p)?).into_response());
+    };
+    let (db, u) = (st.db.clone(), up.clone());
+    let result = tokio::task::spawn_blocking(move || import::assign(&db, &u, &form)).await?;
+    import_step(&st, &up, &key, "auto", result)
+}
+
+/// Page after an import step: result, assignment of the columns, or error.
+fn import_step(st: &AppState, up: &Upload, key: &str, choice: &str, result: anyhow::Result<Step>) -> Res<Response> {
     let conn = st.db.lock().unwrap();
     Ok(match result {
-        Ok(s) => page(&st, views::import(&conn, "auto", "", Some((file, s)))?)?.into_response(),
+        Ok(Step::Done(s)) => {
+            let mut p = views::import(&conn, "auto", "", Some((up.name.clone(), s)))?;
+            p.upload = key.into();
+            page(st, p)?.into_response()
+        }
+        Ok(Step::Assign(a)) => {
+            let status = if a.error.is_empty() { StatusCode::OK } else { StatusCode::BAD_REQUEST };
+            (status, page(st, views::assign(&conn, L, &up.name, key, &a)?)?).into_response()
+        }
         Err(e) => {
-            let msg = format!("{file} was not imported: {e:#}");
-            (StatusCode::BAD_REQUEST, page(&st, views::import(&conn, &choice, &msg, None)?)?).into_response()
+            let msg = format!("{} was not imported: {e:#}", up.name);
+            (StatusCode::BAD_REQUEST, page(st, views::import(&conn, choice, &msg, None)?)?).into_response()
         }
     })
 }
@@ -345,9 +386,9 @@ pub(crate) mod tests {
         let (s, body) = upload(csv.clone(), "/etc/passwd", "same-origin").await;
         assert_eq!(s, StatusCode::BAD_REQUEST);
         assert!(body.contains("unknown platform"));
-        let (s, body) = upload("a,b\n1,2\n".into(), "auto", "same-origin").await;
+        let (s, body) = upload("a,b\n1,2,3\n".into(), "auto", "same-origin").await;
         assert_eq!(s, StatusCode::BAD_REQUEST);
-        assert!(body.contains("missing column(s)") && !body.contains("<b>lab"));
+        assert!(body.contains("not imported") && !body.contains("<b>lab"));
         let (_, body) = get(app.clone(), "/").await;
         assert!(body.contains("No data yet") && body.contains("href=\"/import\""));
 
@@ -355,6 +396,36 @@ pub(crate) mod tests {
         assert_eq!(s, StatusCode::OK, "{body}");
         assert!(body.contains("Import finished") && body.contains("trapped-ion") && body.contains("Open ion_lab"));
         assert!(!body.contains("Earlier data replaced"));
+        // other columns: assignment page first, then import
+        let (s, body) = upload(csv.replace("backend;calibrated_at", "Machine;Zeit"), "auto", "same-origin").await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert!(body.contains("Assign columns") && body.contains("single_qubit_fidelity") && !body.contains("<b>lab"));
+        let field = |name: &str| body.split(&format!("name=\"{name}\" value=\"")).nth(1).unwrap().split('"').next().unwrap().to_string();
+        let assign = |key: String, site: &'static str| {
+            let form = format!(
+                "upload={key}&layout=long&device=0&time=1&qubit=2&param=3&value=4&profile=auto&action=import\
+                 &source=single_qubit_fidelity&to=single_qubit_fidelity&unit=fraction"
+            );
+            let req = Request::builder()
+                .method("POST")
+                .uri("/import/assign")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header("sec-fetch-site", site)
+                .body(Body::from(form))
+                .unwrap();
+            let app = app.clone();
+            async move {
+                let res = app.oneshot(req).await.unwrap();
+                let status = res.status();
+                let body = res.into_body().collect().await.unwrap().to_bytes();
+                (status, String::from_utf8_lossy(&body).into_owned())
+            }
+        };
+        assert_eq!(assign(field("upload"), "cross-site").await.0, StatusCode::FORBIDDEN);
+        assert_eq!(assign("unknown".into(), "same-origin").await.0, StatusCode::GONE);
+        let (s, body) = assign(field("upload"), "same-origin").await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert!(body.contains("Import finished") && body.contains("Change columns or units"));
         let (_, body) = upload(csv, "trapped-ion", "same-origin").await;
         assert!(body.contains("Earlier data replaced: ion_lab"));
         let (_, body) = get(app.clone(), "/").await;

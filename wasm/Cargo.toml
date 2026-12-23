@@ -10,6 +10,8 @@ crate-type = ["cdylib"]
 
 [dependencies]
 emmy-noether-server = { path = "../server", default-features = false }
+anyhow = "1"
+form_urlencoded = "1"
 rusqlite = "0.44"
 # must equal the version of the wasm-bindgen command (.github/workflows/pages.yml)
 wasm-bindgen = "=0.2.130"

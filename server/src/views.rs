@@ -13,7 +13,8 @@ use rusqlite::Connection;
 
 use crate::analysis::Status;
 use crate::db;
-use crate::import::Summary;
+use crate::import::{header_key, Assignment, Summary};
+use crate::mapping::{self, QubitFrom, Unit};
 use crate::profiles::{Profile, BUILTIN};
 
 /// How pages link to each other and to their data.
@@ -153,7 +154,7 @@ pub trait HasNav {
 macro_rules! has_nav {
     ($($t:ty),*) => { $(impl HasNav for $t { fn nav_mut(&mut self) -> &mut Nav { &mut self.nav } })* };
 }
-has_nav!(OverviewPage, EventsPage, QubitPage, EmptyPage, ImportPage);
+has_nav!(OverviewPage, EventsPage, QubitPage, EmptyPage, ImportPage, AssignPage);
 
 /// Upload form and, after an import, its result.
 #[derive(Template)]
@@ -172,6 +173,8 @@ pub struct ImportPage {
     pub local_js: String,
     /// Offer a sample file (static site only).
     pub sample: bool,
+    /// Key of the kept upload, to change its columns and units afterwards.
+    pub upload: String,
 }
 
 pub fn import(conn: &Connection, selected: &str, error: &str, done: Option<(String, Summary)>) -> Result<ImportPage> {
@@ -217,6 +220,126 @@ fn import_page(
         results,
         local_js: String::new(),
         sample: false,
+        upload: String::new(),
+    })
+}
+
+/// Drop-down of the assignment page (`href` holds the value of an option).
+pub struct Field {
+    pub name: &'static str,
+    pub label: &'static str,
+    pub options: Vec<Option_>,
+}
+
+pub struct SourceRow {
+    pub key: String,
+    pub typical: String,
+    pub to: String,
+    pub unit: String,
+    pub check: bool,
+    /// For one column per qubit.
+    pub n_qubits: usize,
+}
+
+/// Assignment of the columns of an uploaded file.
+#[derive(Template)]
+#[template(path = "assign.html")]
+pub struct AssignPage {
+    pub nav: Nav,
+    pub local_js: String,
+    pub upload: String,
+    pub header_key: String,
+    pub file: String,
+    pub standard: bool,
+    pub error: String,
+    pub sheets: Vec<String>,
+    pub sheet: String,
+    pub long: bool,
+    pub fields: Vec<Field>,
+    pub fixed_device: bool,
+    pub device_name: String,
+    pub profiles: Vec<Profile>,
+    pub selected: String,
+    pub params: Vec<(String, String)>,
+    pub units: &'static [Unit],
+    pub rows: Vec<SourceRow>,
+    pub header: Vec<String>,
+    pub preview: Vec<Vec<String>>,
+}
+
+pub fn assign(conn: &Connection, links: Links, file: &str, upload: &str, a: &Assignment) -> Result<AssignPage> {
+    let (t, m) = (&a.table, &a.mapping);
+    let all = db::backends(conn)?;
+    let column = |name, label, chosen: Option<usize>, first: Vec<Option_>| {
+        let columns = t.header.iter().enumerate().map(|(i, h)| Option_ {
+            label: if h.is_empty() { format!("Column {}", i + 1) } else { h.clone() },
+            href: i.to_string(),
+            selected: chosen == Some(i),
+        });
+        Field { name, label, options: first.into_iter().chain(columns).collect() }
+    };
+    let entry = |label: &str, value: &str, selected| Option_ { label: label.into(), href: value.into(), selected };
+    let choose = |chosen: Option<usize>| if chosen.is_none() { vec![entry("Please choose", "", true)] } else { vec![] };
+    let qubit = match m.qubit {
+        Some(QubitFrom::Column(c)) => Some(c),
+        _ => None,
+    };
+    let mut qubit_first = if m.qubit.is_none() { choose(None) } else { vec![] };
+    if !m.long {
+        qubit_first.push(entry("In the column names, like “T1 Q0”", "names", m.qubit == Some(QubitFrom::Names)));
+    }
+    let mut fields = vec![
+        column("time", "Calibration time", m.time, choose(m.time)),
+        column("qubit", "Qubit", qubit, qubit_first),
+    ];
+    if m.long {
+        fields.push(column("param", "Quantity", m.param, choose(m.param)));
+        fields.push(column("value", "Value", m.value, choose(m.value)));
+    }
+    fields.push(column("device", "Device", m.device, vec![entry("One device in the whole file", "", m.device.is_none())]));
+    let rows = m
+        .sources(t)
+        .into_iter()
+        .take(300)
+        .map(|s| {
+            let c = m.choices.get(&s.key);
+            SourceRow {
+                typical: match s.median.filter(|_| !s.text) {
+                    Some(v) if v != 0.0 && !(1e-3..1e6).contains(&v.abs()) => format!("{v:.3e}"),
+                    Some(v) => format!("{}", (v * 1e6).round() / 1e6),
+                    None if s.sample.is_empty() => "empty".into(),
+                    None => format!("text: {}", s.sample),
+                },
+                to: c.map_or("", |c| c.to.as_str()).into(),
+                unit: c.map_or("raw".into(), |c| c.unit.clone()),
+                check: c.is_some_and(|c| c.guessed && !c.to.as_str().is_empty()),
+                n_qubits: if s.cols.first().is_some_and(|c| c.0.is_some()) { s.cols.len() } else { 0 },
+                key: s.key,
+            }
+        })
+        .collect();
+    let current = all.first().cloned().unwrap_or_default();
+    Ok(AssignPage {
+        nav: Nav::new(links, &all, &current, "import", ""),
+        local_js: if links == Links::Static { links.asset("local.js") } else { String::new() },
+        upload: upload.into(),
+        header_key: header_key(t),
+        file: file.into(),
+        standard: mapping::Mapping::standard(t).is_some(),
+        error: a.error.clone(),
+        sheets: t.sheets.clone(),
+        sheet: t.sheet.clone(),
+        long: m.long,
+        fields,
+        fixed_device: m.device.is_none(),
+        device_name: m.device_name.clone(),
+        profiles: BUILTIN.iter().filter_map(|(n, _)| Profile::builtin(n)).collect(),
+        selected: a.profile.clone(),
+        params: mapping::known_params().into_iter().map(|p| (p.name, p.label)).collect(),
+        units: &mapping::UNITS,
+        rows,
+        header: t.header.clone(),
+        preview: (0..t.rows.len().min(5)).map(|r| (0..t.header.len()).map(|c| t.cell(r, c).to_string()).collect()).collect(),
     })
 }
 
