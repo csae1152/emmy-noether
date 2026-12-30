@@ -166,7 +166,7 @@ def report(name: str, x: np.ndarray, m: pd.DataFrame, extra: pd.DataFrame, cfg: 
             L.append(f"| {label} | " + " | ".join(fmt(e.loc[key, i]) for i in range(len(STRATEGIES))) + " |")
     L += ["", "## Limits", "",
           "- The success rate is a formula (T1, T2, readout and single-qubit gate errors of the reported values), not "
-          "a measured one. **Two-qubit gate errors are missing**, because the input does not contain them; on most "
+          "a measured one. **Two-qubit gate errors are not included**; on most "
           "devices they dominate. Connectivity between the chosen qubits is ignored as well.",
           "- Reported values contain measurement noise. Part of the gain of averaging is seeing through that noise.",
           "- One device is one sample. The intervals cover other weeks on this device, not other devices.", ""]

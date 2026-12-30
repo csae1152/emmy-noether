@@ -124,9 +124,10 @@ data must show.
 ## Limits
 
 - The success rate is a formula from reported values, not a measured one.
-- **Two-qubit gate errors are missing** because `fetch_ibm_history.py` does not
-  store them. On most devices they dominate, so the results hold for the
-  single-qubit part only. Connectivity between the chosen qubits is ignored.
+- **Two-qubit gate errors are not used yet.** On most devices they dominate, so
+  the results hold for the single-qubit part only. `fetch_ibm_history.py` stores
+  them in a second file (`*_pairs.csv`). Connectivity between the chosen qubits
+  is ignored as well.
 - Reported values contain measurement noise; part of the gain of averaging is
   seeing through it.
 - One device is one sample. The intervals cover other weeks, not other devices.

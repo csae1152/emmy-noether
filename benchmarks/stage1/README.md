@@ -42,6 +42,8 @@ python plot_extended.py results/extended
 python fetch_ibm_history.py --backend ibm_fez --start 2026-12-01 --end 2026-12-04 --out data/test.csv
 python fetch_ibm_history.py --backend ibm_fez --start 2025-12-01 --end 2026-12-01 --out data/ibm_fez.csv
 
+# (writes data/ibm_fez.csv and data/ibm_fez_pairs.csv; continue after an interruption with the same command)
+
 # 3. Analysis
 python analyze_hurst.py data/ibm_fez.csv --n-surr 1000 --n-surr-tv 500 --out results/ibm_fez
 ```
@@ -80,4 +82,17 @@ of the preprint (`paper/`).
 - Daily resolution only sees correlations on scales from days to months; the scales
   relevant for dynamical decoupling (µs–s) need high-resolution measurements.
   Stage 1 therefore tests the *existence* of long memory, not the DD scale directly.
-- `fetch_ibm_history.py` has not yet been tested against the real IBM API.
+- `fetch_ibm_history.py` has not yet been tested against the real IBM API, only against
+  recorded snapshots (`python test_fetch.py`).
+
+## Files from IBM
+
+| File | Content |
+|---|---|
+| `<out>.csv` | T1, T2, readout and √X error per qubit |
+| `<out>_pairs.csv` | error and duration (ns) of every two-qubit gate, per direction |
+
+Both have `calibrated_at` (time of the snapshot) and `measured_at` (time at which the
+value was measured). A snapshot repeats old values until a quantity is calibrated again:
+in the recorded snapshot of `ibm_fez`, values are up to 60 days old. Files written before
+`measured_at` was added cannot be continued; use a new file name.
