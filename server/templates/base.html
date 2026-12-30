@@ -11,30 +11,64 @@
 <script src="{{ nav.app_js }}" defer></script>{% endif %}
 </head>
 <body>
-{% if nav.inline_css.is_empty() %}<header class="top">
-  <a class="brand" href="{{ nav.overview_href }}">Emmy Noether</a>
-  <nav>
+{% if nav.inline_css.is_empty() %}<div class="shell" id="shell">
+<aside class="sidebar">
+  <a class="brand" href="{{ nav.overview_href }}"><span class="brand-mark">EN</span>Emmy Noether</a>
+  <nav class="side-nav">
     <a href="{{ nav.overview_href }}" {% if nav.active == "overview" %}class="active"{% endif %}>Fleet overview</a>
     <a href="{{ nav.events_href }}" {% if nav.active == "events" %}class="active"{% endif %}>Level shifts</a>
     {% if !nav.audit_href.is_empty() %}<a href="{{ nav.audit_href }}" {% if nav.active == "audit" %}class="active"{% endif %}>Data audit</a>{% endif %}
     {% if !nav.import_href.is_empty() %}<a href="{{ nav.import_href }}" {% if nav.active == "import" %}class="active"{% endif %}>Import data</a>{% endif %}
   </nav>
-  {% if nav.backends.len() > 1 %}
-  <label class="backend">Device
-    <select data-nav>
-      {% for b in nav.backends %}
-      <option value="{{ b.href }}" {% if b.selected %}selected{% endif %}>{{ b.label }}</option>
-      {% endfor %}
-    </select>
-  </label>
-  {% else if nav.backends.len() == 1 %}
-  <span class="backend-name">{{ nav.current }}</span>
-  {% endif %}
-  {% if !nav.logout_href.is_empty() %}<a class="signout{% if nav.backends.is_empty() %} push{% endif %}" href="{{ nav.logout_href }}">Sign out</a>{% endif %}
-</header>{% endif %}
+  <div class="side-foot">
+    {% if nav.backends.len() > 1 %}
+    <label class="backend">Device
+      <select data-nav>
+        {% for b in nav.backends %}
+        <option value="{{ b.href }}" {% if b.selected %}selected{% endif %}>{{ b.label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% else if nav.backends.len() == 1 %}
+    <span class="backend-name">{{ nav.current }}</span>
+    {% endif %}
+    {% if !nav.logout_href.is_empty() %}<a class="signout" href="{{ nav.logout_href }}">Sign out</a>{% endif %}
+  </div>
+</aside>
+<div class="content">
+<header class="topbar">
+  <button type="button" class="burger" data-toggle-nav aria-label="Toggle navigation" aria-controls="shell" aria-expanded="true">&#9776;</button>
+  <span class="topbar-title">{{ nav.current }}</span>
+</header>
+{% endif %}
 <main>
 {% if !nav.banner.is_empty() %}<p class="notice" role="note"><span class="notice-icon" aria-hidden="true">i</span>{{ nav.banner }}</p>{% endif %}
 {% block content %}{% endblock %}
 </main>
+{% if nav.inline_css.is_empty() %}</div>
+</div>
+<script>
+(function () {
+  var shell = document.getElementById("shell");
+  var burger = document.querySelector("[data-toggle-nav]");
+  var narrow = window.matchMedia("(max-width: 800px)");
+  function sync() { burger.setAttribute("aria-expanded", String(isOpen())); }
+  function isOpen() {
+    return narrow.matches ? shell.classList.contains("nav-open") : !shell.classList.contains("nav-hidden");
+  }
+  burger.addEventListener("click", function () {
+    if (narrow.matches) shell.classList.toggle("nav-open");
+    else shell.classList.toggle("nav-hidden");
+    sync();
+  });
+  narrow.addEventListener("change", function () {
+    shell.classList.remove("nav-open", "nav-hidden");
+    sync();
+  });
+  if (narrow.matches) { shell.classList.remove("nav-open"); }
+  sync();
+})();
+</script>
+{% endif %}
 </body>
 </html>
