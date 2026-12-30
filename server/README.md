@@ -169,7 +169,9 @@ estimate possible) independent noise is assumed.
 
 `emmy-noether overlay` writes per-qubit signals as JSON or Parquet,
 `verify-overlay` says whether they may be used, and `check` tells whether the
-device changed between two benchmark runs. See [`signal/README.md`](../signal/README.md).
+device changed between two benchmark runs. `receipt` puts that answer, what the
+data could have shown, and the hashes of all files into a document to enclose
+with a benchmark result. See [`signal/README.md`](../signal/README.md).
 
 ## What else changed: cryostat, laser, log
 

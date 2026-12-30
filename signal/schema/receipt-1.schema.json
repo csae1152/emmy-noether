@@ -1,0 +1,330 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Calibration receipt",
+  "description": "Enclosed with a benchmark result, written by `emmy-noether receipt`. Readers must accept additional fields. See signal/README.md.",
+  "type": "object",
+  "required": [
+    "schema",
+    "device",
+    "issued_at",
+    "program",
+    "profile",
+    "input",
+    "attachments",
+    "used_qubits",
+    "check",
+    "limits",
+    "memory",
+    "data",
+    "method",
+    "result_sha256"
+  ],
+  "properties": {
+    "schema": {
+      "const": "emmy-noether-receipt/1"
+    },
+    "device": {
+      "type": "string",
+      "minLength": 1
+    },
+    "issued_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "program": {
+      "type": "string"
+    },
+    "profile": {
+      "type": "string"
+    },
+    "input": {
+      "type": "object",
+      "required": [
+        "name",
+        "sha256"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "attachments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "sha256"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    },
+    "used_qubits": {
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "check": {
+      "type": "object",
+      "required": [
+        "schema",
+        "device",
+        "baseline",
+        "run",
+        "data_until",
+        "verdict",
+        "provisional",
+        "findings",
+        "note"
+      ],
+      "properties": {
+        "schema": {
+          "const": "emmy-noether-check/1"
+        },
+        "device": {
+          "type": "string"
+        },
+        "baseline": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "run": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "data_until": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "verdict": {
+          "enum": [
+            "clean",
+            "affected",
+            "unknown"
+          ]
+        },
+        "provisional": {
+          "type": "boolean"
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "kind",
+              "at",
+              "qubits",
+              "quantities"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "device_shift",
+                  "device_change",
+                  "qubit_shift",
+                  "qubit_change"
+                ]
+              },
+              "at": {
+                "anyOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "type": "string",
+                    "format": "date-time"
+                  }
+                ]
+              },
+              "qubits": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "quantities": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "limits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "quantity",
+          "series",
+          "unit",
+          "all_qubits",
+          "single_qubit"
+        ],
+        "properties": {
+          "quantity": {
+            "type": "string"
+          },
+          "series": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unit": {
+            "enum": [
+              "relative",
+              "absolute"
+            ]
+          },
+          "all_qubits": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "single_qubit": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "memory": {
+      "type": "object",
+      "required": [
+        "values",
+        "min_hurst"
+      ],
+      "properties": {
+        "values": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "min_hurst": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "verdict",
+        "pass",
+        "warn",
+        "fail",
+        "findings",
+        "audit_sha256"
+      ],
+      "properties": {
+        "verdict": {
+          "enum": [
+            "pass",
+            "warn",
+            "fail"
+          ]
+        },
+        "pass": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "warn": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "fail": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "findings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "audit_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "method": {
+      "type": "object",
+      "required": [
+        "penalty_factor",
+        "min_segment",
+        "sync_window_days",
+        "sync_fraction",
+        "run_values",
+        "threshold",
+        "simulations",
+        "seed"
+      ],
+      "properties": {
+        "penalty_factor": {
+          "type": "number"
+        },
+        "min_segment": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sync_window_days": {
+          "type": "number"
+        },
+        "sync_fraction": {
+          "type": "number"
+        },
+        "run_values": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "threshold": {
+          "type": "number"
+        },
+        "simulations": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "seed": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "result_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}

@@ -31,6 +31,9 @@ use serde::{Deserialize, Serialize};
 
 pub const OVERLAY_SCHEMA: &str = "emmy-noether-overlay/1";
 pub const CHECK_SCHEMA: &str = "emmy-noether-check/1";
+pub const RECEIPT_SCHEMA: &str = "emmy-noether-receipt/1";
+/// The receipt as JSON Schema.
+pub const RECEIPT_JSON_SCHEMA: &str = include_str!("../schema/receipt-1.schema.json");
 /// The overlay as JSON Schema, for consumers in other languages.
 pub const OVERLAY_JSON_SCHEMA: &str = include_str!("../schema/overlay-1.schema.json");
 
@@ -368,6 +371,98 @@ pub enum FindingKind {
     /// The same on single qubits that the run uses.
     QubitShift,
     QubitChange,
+}
+
+// ---------------------------------------------------------------------------
+// Receipt of a benchmark run
+// ---------------------------------------------------------------------------
+
+/// Enclosed with a benchmark result: did the device change, would the data have
+/// shown it, and from which files and settings does the answer follow. Written
+/// by `emmy-noether receipt`; `verify-receipt` computes it again from the input.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Receipt {
+    pub schema: String,
+    pub device: String,
+    pub issued_at: DateTime<Utc>,
+    pub program: String,
+    pub profile: String,
+    /// The calibration history, and files of the benchmark itself.
+    pub input: FileHash,
+    pub attachments: Vec<FileHash>,
+    /// Qubits the benchmark uses, if given.
+    pub used_qubits: Vec<u32>,
+    pub check: RunCheck,
+    /// What the check could have found. Without it, "clean" says little.
+    pub limits: Vec<Limit>,
+    pub memory: MemoryLimit,
+    pub data: DataQuality,
+    pub method: Method,
+    /// SHA-256 of all of the above except `issued_at`: equal for equal input and settings.
+    pub result_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FileHash {
+    pub name: String,
+    pub sha256: String,
+}
+
+/// Smallest change between the two runs that is found with a probability of at least 80 %.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Limit {
+    pub quantity: String,
+    /// Series that could be compared.
+    pub series: usize,
+    pub unit: ChangeUnit,
+    /// The same change on all qubits of the device.
+    pub all_qubits: Option<f64>,
+    /// A change of a single qubit named in `used_qubits`; `None` without them.
+    pub single_qubit: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeUnit {
+    /// Share by which the value (for fidelities: the error) grows, e.g. 0.5 = by a
+    /// factor of 1.5; a fall by the same factor is found equally well.
+    Relative,
+    /// Difference in the unit of the input.
+    Absolute,
+}
+
+/// Smallest Hurst exponent that a series of typical length tells from
+/// independent noise with a probability of 80 % (5 % level).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemoryLimit {
+    pub values: usize,
+    /// On a grid of 0.05; `None` if not even 0.95 is found.
+    pub min_hurst: Option<f64>,
+}
+
+/// Summary of the data audit.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DataQuality {
+    pub verdict: String,
+    pub pass: usize,
+    pub warn: usize,
+    pub fail: usize,
+    /// Kinds of problems found, without duplicates.
+    pub findings: Vec<String>,
+    pub audit_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Method {
+    pub penalty_factor: f64,
+    pub min_segment: usize,
+    pub sync_window_days: f64,
+    pub sync_fraction: f64,
+    /// Values compared before each run, and the threshold in standard errors.
+    pub run_values: usize,
+    pub threshold: f64,
+    pub simulations: usize,
+    pub seed: u64,
 }
 
 #[cfg(test)]

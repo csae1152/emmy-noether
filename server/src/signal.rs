@@ -9,14 +9,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{bail, Result};
 use chrono::{DateTime, Duration, Utc};
-use emmy_noether_core::estimate_hurst_dfa;
+use emmy_noether_core::{estimate_hurst_dfa, generate_colored_noise};
 use emmy_noether_core::level_shift::{detect_level_shifts_refined, mad_sigma};
 use emmy_noether_signal::{
-    DeviceShift, FindingKind, Gap, Overlay, QuantitySignal, QubitSignal, RunCheck, RunFinding, RunVerdict, Shift,
-    ShiftState, CHECK_SCHEMA, OVERLAY_SCHEMA,
+    ChangeUnit, DataQuality, DeviceShift, FileHash, FindingKind, Gap, Limit, MemoryLimit, Method, Overlay, QuantitySignal,
+    QubitSignal, Receipt, RunCheck, RunFinding, RunVerdict, Shift, ShiftState, CHECK_SCHEMA, OVERLAY_SCHEMA, RECEIPT_SCHEMA,
 };
 
-use crate::analysis::{parse_time, poisson_quantile, transform, Record, Settings};
+use crate::analysis::{analyse_all, events, parse_time, poisson_quantile, transform, Record, Settings};
+use crate::audit::{self, Source, Verdict};
+use crate::hash::sha256_hex;
 use crate::profiles::{Direction, ParamSpec, Profile, Transform};
 
 /// A quantity counts as worse if its error (or 1 / T) grows by more than this share.
@@ -190,6 +192,19 @@ pub fn recent_shift(x: &[f64], p: &Profile, s: &Settings) -> Option<usize> {
 impl Series<'_> {
     fn state(&self, p: &Profile, s: &Settings) -> Option<State> {
         state(&self.x, p, s)
+    }
+
+    /// Mean of the values before the run minus the one before the baseline, and
+    /// its standard error.
+    fn difference(&self, st: &State, baseline: DateTime<Utc>, run: DateTime<Utc>) -> Option<(f64, f64)> {
+        let a = self.times.partition_point(|t| *t <= baseline);
+        let b = self.times.partition_point(|t| *t <= run);
+        if a < RUN_VALUES || b < a + 1 {
+            return None;
+        }
+        let k = (b - a).min(RUN_VALUES);
+        let d = mean(&self.x[b - k..b]) - mean(&self.x[a - RUN_VALUES..a]);
+        Some((d, st.sigma * (mean_variance(k, st.rho) + mean_variance(RUN_VALUES, st.rho)).sqrt()))
     }
 
     /// Probability that the next value is worse than the latest one by more
@@ -463,15 +478,8 @@ pub fn check_run(records: &[Record], device: &str, p: &Profile, s: &Settings, ba
             shifts.push((x.times[*b], x.qubit));
             names.push(x.spec.name.as_str());
         }
-        let a = x.times.partition_point(|t| *t <= baseline);
-        let b = x.times.partition_point(|t| *t <= run);
-        if a < RUN_VALUES || b < a + 1 {
-            continue;
-        }
+        let Some((d, se)) = x.difference(&st, baseline, run) else { continue };
         compared += 1;
-        let k = (b - a).min(RUN_VALUES);
-        let d = mean(&x.x[b - k..b]) - mean(&x.x[a - RUN_VALUES..a]);
-        let se = st.sigma * (mean_variance(k, st.rho) + mean_variance(RUN_VALUES, st.rho)).sqrt();
         if se > 0.0 && d.abs() > SUSPECT_Z * se {
             changed.push((x.qubit, &x.spec.name));
         }
@@ -540,6 +548,260 @@ pub fn check_run(records: &[Record], device: &str, p: &Profile, s: &Settings, ba
         findings,
         note,
     })
+}
+
+/// Wanted probability of finding a change.
+const POWER: f64 = 0.8;
+const SIMULATIONS: usize = 400;
+const SEED: u64 = 20_260_101;
+
+/// Probability of at least `k` successes among independent trials.
+fn at_least(k: usize, p: &[f64]) -> f64 {
+    let mut dist = vec![0.0; p.len() + 1];
+    dist[0] = 1.0;
+    for (i, q) in p.iter().enumerate() {
+        for j in (0..=i).rev() {
+            dist[j + 1] += dist[j] * q;
+            dist[j] *= 1.0 - q;
+        }
+    }
+    dist[k.min(p.len() + 1)..].iter().sum()
+}
+
+/// Smallest change that `found` finds with the wanted probability (`found` rises with the change).
+fn smallest(found: impl Fn(f64) -> f64, largest: f64) -> Option<f64> {
+    if found(largest) < POWER {
+        return None;
+    }
+    let (mut lo, mut hi) = (0.0, largest);
+    for _ in 0..60 {
+        let m = 0.5 * (lo + hi);
+        if found(m) < POWER { lo = m } else { hi = m }
+    }
+    Some(hi)
+}
+
+/// What the comparison of the two runs could have found. Uses the comparison of
+/// levels only; the additional search for shifts can find a little more.
+fn limits(records: &[Record], device: &str, p: &Profile, s: &Settings, baseline: DateTime<Utc>, run: DateTime<Utc>, used: &[u32]) -> (Vec<Limit>, usize) {
+    let specs = specs_of(records, p);
+    let (all, _) = collect(records, device, &specs, p.step_s, None);
+    let known: BTreeSet<u32> = all.iter().map(|x| x.qubit).collect();
+    let mut errors: BTreeMap<usize, Vec<(u32, f64)>> = BTreeMap::new();
+    let mut compared = 0;
+    for x in &all {
+        let Some((_, se)) = x.state(p, s).and_then(|st| x.difference(&st, baseline, run)) else { continue };
+        compared += 1;
+        if se > 0.0 {
+            let i = specs.iter().position(|q| q.name == x.spec.name).expect("specs of these series");
+            errors.entry(i).or_default().push((x.qubit, se));
+        }
+    }
+    let need = cluster_size(known.len(), compared as f64 * CHANCE, s);
+    let out = specs.iter().enumerate().filter_map(|(i, spec)| {
+        let se = errors.get(&i)?;
+        let one = |d: f64, se: f64| normal_cdf(d / se - SUSPECT_Z);
+        let largest = 20.0 * se.iter().map(|e| e.1).fold(0.0, f64::max);
+        let relative = spec.transform != Transform::None;
+        let shown = |d: f64| round(if relative { d.exp_m1() } else { d });
+        let all = smallest(|d| at_least(need, &se.iter().map(|e| one(d, e.1)).collect::<Vec<_>>()), largest);
+        // the least sensitive of the qubits in use
+        let single = se.iter().filter(|e| used.contains(&e.0)).map(|e| e.1).fold(0.0, f64::max);
+        Some(Limit {
+            quantity: spec.name.clone(),
+            series: se.len(),
+            unit: if relative { ChangeUnit::Relative } else { ChangeUnit::Absolute },
+            all_qubits: all.map(shown),
+            single_qubit: (single > 0.0).then(|| smallest(|d| one(d, single), largest)).flatten().map(shown),
+        })
+    });
+    let out = out.collect();
+    let mut lengths: Vec<usize> = all.iter().map(|x| x.x.len()).collect();
+    lengths.sort_unstable();
+    (out, lengths.get(lengths.len() / 2).copied().unwrap_or(0))
+}
+
+/// Smallest Hurst exponent told from independent noise at the 5 % level.
+fn memory_limit(values: usize) -> MemoryLimit {
+    let alphas = |h: f64, seed: u64| -> Vec<f64> {
+        (0..SIMULATIONS as u64)
+            .filter_map(|i| estimate_hurst_dfa(&generate_colored_noise(values, h, seed + i), 4, (values / 4).max(5)))
+            .collect()
+    };
+    let mut out = MemoryLimit { values, min_hurst: None };
+    if values < 40 {
+        return out;
+    }
+    let mut none = alphas(0.5, SEED);
+    none.sort_by(f64::total_cmp);
+    let Some(critical) = none.get(none.len() * 95 / 100).copied() else { return out };
+    for (k, h) in (11..20).map(|i| i as f64 / 20.0).enumerate() {
+        let a = alphas(h, SEED + 10_000 * (k as u64 + 1));
+        if a.iter().filter(|a| **a > critical).count() as f64 >= POWER * a.len() as f64 && !a.is_empty() {
+            out.min_hurst = Some(h);
+            break;
+        }
+    }
+    out
+}
+
+/// A receipt for the run at `run`, compared with the one at `baseline`.
+#[allow(clippy::too_many_arguments)]
+pub fn receipt(records: &[Record], source: &Source, device: &str, p: &Profile, s: &Settings, baseline: DateTime<Utc>, run: DateTime<Utc>, used: &[u32], attachments: Vec<FileHash>, now: DateTime<Utc>) -> Result<Receipt> {
+    let check = check_run(records, device, p, s, baseline, run, used)?;
+    let (limits, typical) = limits(records, device, p, s, baseline, run, used);
+    let own: Vec<Record> = records.iter().filter(|r| r.backend == device).cloned().collect();
+    let (series, _, _) = analyse_all(&own, p, s);
+    let found = events(&series, p, s);
+    let Some(a) = audit::audit(source, &own, &series, &found, p, s, now).pop() else {
+        bail!("no series of '{device}' could be analysed");
+    };
+    let name = |v: serde_json::Value| v.as_str().unwrap_or_default().to_string();
+    let count = |v: Verdict| a.series.iter().filter(|x| x.verdict == v).count();
+    let findings: BTreeSet<audit::Finding> = a.series.iter().flat_map(|x| x.findings.iter().copied()).collect();
+    let mut used = used.to_vec();
+    used.sort_unstable();
+    used.dedup();
+    let mut r = Receipt {
+        schema: RECEIPT_SCHEMA.into(),
+        device: device.into(),
+        issued_at: now,
+        program: concat!("emmy-noether ", env!("CARGO_PKG_VERSION")).into(),
+        profile: p.name.clone(),
+        input: FileHash { name: file_name(&source.name), sha256: source.sha256.clone() },
+        attachments,
+        used_qubits: used,
+        check,
+        limits,
+        memory: memory_limit(typical),
+        data: DataQuality {
+            verdict: name(serde_json::to_value(a.verdict)?),
+            pass: count(Verdict::Pass),
+            warn: count(Verdict::Warn),
+            fail: count(Verdict::Fail),
+            findings: findings.into_iter().map(|f| Ok(name(serde_json::to_value(f)?))).collect::<Result<_>>()?,
+            audit_sha256: a.result_sha256,
+        },
+        method: Method {
+            penalty_factor: s.penalty_factor,
+            min_segment: min_segment(p),
+            sync_window_days: p.sync_window_s as f64 / 86_400.0,
+            sync_fraction: s.sync_fraction,
+            run_values: RUN_VALUES,
+            threshold: SUSPECT_Z,
+            simulations: SIMULATIONS,
+            seed: SEED,
+        },
+        result_sha256: String::new(),
+    };
+    r.result_sha256 = content_hash(&r)?;
+    Ok(r)
+}
+
+pub fn file_name(path: &str) -> String {
+    path.rsplit(['/', '\\']).next().unwrap_or(path).into()
+}
+
+/// Hash of everything except the time of issue.
+fn content_hash(r: &Receipt) -> Result<String> {
+    let mut v = serde_json::to_value(r)?;
+    if let Some(o) = v.as_object_mut() {
+        o.remove("issued_at");
+        o.remove("result_sha256");
+    }
+    Ok(sha256_hex(v.to_string().as_bytes()))
+}
+
+/// Differences between a receipt and the same receipt computed again from
+/// `records`; empty: confirmed. `attachments`: the files at hand.
+pub fn verify_receipt(r: &Receipt, records: &[Record], source: &Source, p: &Profile, s: &Settings, attachments: &[FileHash]) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    if content_hash(r)? != r.result_sha256 {
+        out.push("result_sha256 does not match the content: the receipt was changed".to_string());
+    }
+    if source.sha256 != r.input.sha256 {
+        out.push(format!("input: another file than the one the receipt was made from ({})", r.input.name));
+        return Ok(out);
+    }
+    for a in attachments {
+        match r.attachments.iter().find(|b| b.name == a.name) {
+            None => out.push(format!("{}: not part of the receipt", a.name)),
+            Some(b) if b.sha256 != a.sha256 => out.push(format!("{}: changed since the receipt was made", a.name)),
+            _ => {}
+        }
+    }
+    let mut source = source.clone();
+    source.name = r.input.name.clone();
+    let again = receipt(records, &source, &r.device, p, s, r.check.baseline, r.check.run, &r.used_qubits, r.attachments.clone(), r.issued_at)?;
+    if again.program != r.program {
+        out.push(format!("made with {}, this is {}: use that version to confirm it", r.program, again.program));
+        return Ok(out);
+    }
+    let (old, new) = (serde_json::to_value(r)?, serde_json::to_value(&again)?);
+    for (key, v) in old.as_object().into_iter().flatten() {
+        if key != "result_sha256" && new.get(key) != Some(v) {
+            out.push(format!("{key}: computed again, the result is different"));
+        }
+    }
+    Ok(out)
+}
+
+/// The receipt in words, to enclose with a report or paper.
+pub fn receipt_text(r: &Receipt) -> String {
+    let c = &r.check;
+    let t = |t: DateTime<Utc>| t.format("%Y-%m-%d %H:%M UTC").to_string();
+    let mut o = format!("# Calibration receipt: {}\n\nRun of {}, compared with {}. Calibration data until {}.\n\n## Did the device change?\n\n", r.device, t(c.run), t(c.baseline), t(c.data_until));
+    o += match c.verdict {
+        RunVerdict::Clean => "**No change found.** What could have been missed is listed below.\n",
+        RunVerdict::Affected => "**Yes. The two runs should not be compared.**\n",
+        RunVerdict::Unknown => "**The data do not allow an answer.**\n",
+    };
+    if c.provisional {
+        o += "\nProvisional: a shift shortly before the run may not be visible yet.\n";
+    }
+    if let Some(n) = &c.note {
+        o += &format!("\nNote: {n}.\n");
+    }
+    if !c.findings.is_empty() {
+        o.push('\n');
+    }
+    for f in &c.findings {
+        let what = match f.kind {
+            FindingKind::DeviceShift => "Level shift on many qubits",
+            FindingKind::DeviceChange => "Many qubits on another level than at the baseline",
+            FindingKind::QubitShift => "Level shift on a qubit in use",
+            FindingKind::QubitChange => "Qubit in use on another level than at the baseline",
+        };
+        let at = f.at.map_or(String::new(), |a| format!(", {}", t(a)));
+        let q = if f.qubits.len() > 8 { format!("{} qubits", f.qubits.len()) } else { f.qubits.iter().map(|q| format!("Q{q}")).collect::<Vec<_>>().join(", ") };
+        o += &format!("- {what}{at}: {q} ({})\n", f.quantities.join(", "));
+    }
+    o += "\n## What could have been found?\n\nSmallest change between the runs that is found with a probability of at least 80 %:\n\n| Quantity | On all qubits | On a single qubit in use |\n|---|---|---|\n";
+    for l in &r.limits {
+        let show = |v: Option<f64>| match (v, l.unit) {
+            (None, _) => "–".to_string(),
+            (Some(v), ChangeUnit::Relative) => format!("× {:.2}", 1.0 + v),
+            (Some(v), ChangeUnit::Absolute) => format!("{v:.3e}"),
+        };
+        o += &format!("| {} | {} | {} |\n", l.quantity, show(l.all_qubits), show(l.single_qubit));
+    }
+    if r.limits.iter().any(|l| l.unit == ChangeUnit::Relative) {
+        o += "\n× 1.50 means: half as much again, or a fall to 1/1.50. Smaller changes can go unnoticed.\n";
+    }
+    o += &match r.memory.min_hurst {
+        Some(h) => format!("\nLong memory: with {} values per series, a Hurst exponent of {h:.2} or more is told from independent noise with 80 % probability.\n", r.memory.values),
+        None => format!("\nLong memory: {} values per series are too few to tell it from independent noise.\n", r.memory.values),
+    };
+    o += &format!("\n## Quality of the data\n\n{}: {} series without findings, {} with warnings, {} not usable.", r.data.verdict, r.data.pass, r.data.warn, r.data.fail);
+    if !r.data.findings.is_empty() {
+        o += &format!(" Found: {}.", r.data.findings.join(", ").replace('_', " "));
+    }
+    o += &format!("\n\n## Origin\n\n| | |\n|---|---|\n| Program | {}, profile {} |\n| {} | `{}` |\n", r.program, r.profile, r.input.name, r.input.sha256);
+    for a in &r.attachments {
+        o += &format!("| {} | `{}` |\n", a.name, a.sha256);
+    }
+    o += &format!("| Result | `{}` |\n\nThis receipt describes the calibration data. It does not certify the benchmark itself.\n", r.result_sha256);
+    o
 }
 
 /// Flat table, one row per qubit and quantity, for data pipelines.
@@ -624,7 +886,6 @@ pub fn parquet(o: &Overlay) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use emmy_noether_core::generate_colored_noise;
 
     fn t0() -> DateTime<Utc> {
         "2026-01-01T06:00:00Z".parse().unwrap()
@@ -822,6 +1083,76 @@ mod tests {
         assert!(check_run(&r, "other", &profile(), &st, day(1), day(2), &[]).is_err());
         assert!(check_run(&r, "dev", &profile(), &st, day(2), day(2), &[]).is_err());
         assert!(check_run(&r, "dev", &profile(), &st, day(50), day(60), &[77]).is_err());
+    }
+
+    fn make_receipt(r: &[Record], used: &[u32], now: DateTime<Utc>) -> Receipt {
+        let src = Source::new("dir/history.csv", b"x", vec![]);
+        let bench = vec![FileHash { name: "bench.json".into(), sha256: sha256_hex(b"1") }];
+        receipt(r, &src, "dev", &profile(), &Settings::default(), day(170), day(200), used, bench, now).unwrap()
+    }
+
+    #[test]
+    fn receipt_is_reproducible_and_tamper_evident() {
+        let r = device(10, 220, 0.5, 11, |_, _| 0.0);
+        let a = make_receipt(&r, &[3], day(300));
+        assert_eq!(a.result_sha256, make_receipt(&r, &[3], day(301)).result_sha256);
+        assert_ne!(a.result_sha256, make_receipt(&r, &[4], day(300)).result_sha256);
+        // survives the file, and stands a second calculation
+        let a: Receipt = serde_json::from_str(&serde_json::to_string_pretty(&a).unwrap()).unwrap();
+        let src = Source::new("other/name.csv", b"x", vec![]);
+        let verify = |a: &Receipt, src: &Source, at: &[FileHash]| verify_receipt(a, &r, src, &profile(), &Settings::default(), at).unwrap();
+        assert_eq!(verify(&a, &src, &a.attachments.clone()), Vec::<String>::new());
+        assert!(verify(&a, &Source::new("history.csv", b"y", vec![]), &[])[0].starts_with("input"));
+        assert!(verify(&a, &src, &[FileHash { name: "bench.json".into(), sha256: "0".into() }])[0].contains("changed"));
+
+        let mut b = a.clone();
+        b.check.verdict = RunVerdict::Affected;
+        assert!(verify(&b, &src, &[])[0].contains("was changed"));
+        // a forger who also corrects the hash is caught by the second calculation
+        b.result_sha256 = content_hash(&b).unwrap();
+        assert_eq!(verify(&b, &src, &[]), ["check: computed again, the result is different"]);
+        assert!(receipt_text(&a).contains("No change found"));
+    }
+
+    /// The stated limits hold: changes of that size are found in about 80 %.
+    #[test]
+    fn stated_limits_are_true() {
+        for hurst in [0.5, 0.75] {
+            let runs = 80;
+            let (mut found_all, mut found_one) = (0, 0);
+            for seed in 0..runs {
+                let quiet = device(12, 220, hurst, 500 + seed, |_, _| 0.0);
+                let h = Duration::hours(1);
+                let (l, _) = limits(&quiet, "dev", &profile(), &Settings::default(), day(170) + h, day(200) + h, &[3]);
+                let l = l.iter().find(|l| l.quantity == "t1").unwrap();
+                let hit = |size: f64, only: Option<u32>| {
+                    // T1 falls slowly, so that only the comparison of the levels can find it
+                    let changed: Vec<Record> = quiet.iter().cloned().map(|mut x| {
+                        let d = (parse_time(&x.calibrated_at).unwrap() - day(0)).num_days();
+                        if x.param == "t1" && only.map_or(true, |q| x.qubit == q as i64) {
+                            x.value *= (-(1.0 + size).ln() * ((d - 171) as f64 / 25.0).clamp(0.0, 1.0)).exp();
+                        }
+                        x
+                    }).collect();
+                    let c = check(&changed, 170, 200, if only.is_some() { &[3] } else { &[] });
+                    c.findings.iter().any(|f| f.quantities.iter().any(|q| q == "t1"))
+                };
+                found_all += hit(l.all_qubits.unwrap(), None) as usize;
+                found_one += hit(l.single_qubit.unwrap(), Some(3)) as usize;
+            }
+            println!("H = {hurst}: found on all qubits {found_all} of {runs}, on one {found_one} of {runs}");
+            assert!(found_all * 10 >= runs as usize * 7 && found_one * 10 >= runs as usize * 7, "H = {hurst}: {found_all}, {found_one} of {runs}");
+        }
+    }
+
+    /// Against Table "Test A" of the preprint: 81 % at H = 0.65 with 365 values,
+    /// 75 % at 0.70 with 180, 94 % at 0.65 (and 71 % at 0.60) with 730.
+    #[test]
+    fn memory_limit_agrees_with_the_preprint() {
+        assert!([Some(0.65), Some(0.7)].contains(&memory_limit(365).min_hurst), "{:?}", memory_limit(365));
+        assert!([Some(0.7), Some(0.75)].contains(&memory_limit(180).min_hurst), "{:?}", memory_limit(180));
+        assert_eq!(memory_limit(730).min_hurst, Some(0.65));
+        assert_eq!(memory_limit(30).min_hurst, None);
     }
 
     #[test]

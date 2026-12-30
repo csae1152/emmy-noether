@@ -9,6 +9,7 @@
 
 import copy
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -154,6 +155,37 @@ def main(tmp):
     assert "before the run" in check(at(12), (TODAY + timedelta(days=9)).strftime("%Y-%m-%d"), 4)["note"]
     run("check", csv, "--device", "nobody", "--baseline", at(30), "--run", at(10), status=1)
     print("ok  run check")
+
+    # 6. receipt: schema, second calculation, forgery, signature with an SSH key
+    bench = tmp / "bench.json"
+    bench.write_text('{"fidelity": 0.91}')
+    receipt = tmp / "receipt.json"
+    make = ("receipt", csv, "--device", "ibm_fez", "--run", at(25), "--baseline", at(50), "--qubits", "3,4",
+            "--attach", bench, "--out", receipt)
+    verify = lambda status, *a: run("verify-receipt", receipt, "--input", csv, *a, status=status)
+    text = run(*make)
+    assert "No change found" in text and (tmp / "receipt.md").exists()
+    r = json.loads(receipt.read_text())
+    jsonschema.validate(r, json.loads((ROOT / "signal/schema/receipt-1.schema.json").read_text()))
+    assert 0 < r["limits"][0]["all_qubits"] < r["limits"][0]["single_qubit"] < 1
+    run(*make)
+    assert json.loads(receipt.read_text())["result_sha256"] == r["result_sha256"], "not reproducible"
+    assert "confirmed" in verify(0, "--attach", bench) and "not checked: bench.json" in verify(0)
+
+    keygen = lambda *a, **k: subprocess.run(["ssh-keygen", *map(str, a)], capture_output=True, **k)
+    if shutil.which("ssh-keygen"):
+        keygen("-q", "-t", "ed25519", "-N", "", "-f", tmp / "key", check=True)
+        keygen("-Y", "sign", "-n", "emmy-noether-receipt", "-f", tmp / "key", receipt, check=True)
+        (tmp / "signers").write_text("lab@example.org " + (tmp / "key.pub").read_text())
+        signed = lambda: keygen("-Y", "verify", "-f", tmp / "signers", "-I", "lab@example.org", "-n", "emmy-noether-receipt",
+                                "-s", tmp / "receipt.json.sig", input=receipt.read_bytes()).returncode == 0
+        assert signed()
+    receipt.write_text(receipt.read_text().replace('"verdict": "clean"', '"verdict": "affected"'))
+    assert "was changed" in verify(6) and not (shutil.which("ssh-keygen") and signed())
+    run(*make)
+    bench.write_text('{"fidelity": 0.99}')
+    assert "bench.json: changed" in verify(6, "--attach", bench)
+    print("ok  receipt")
 
 
 if __name__ == "__main__":

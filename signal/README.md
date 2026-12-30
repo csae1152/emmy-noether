@@ -1,10 +1,11 @@
 # Calibration signals for compilers and CI
 
-Two signals from a calibration history, for tools that already exist:
+Three outputs from a calibration history, for tools that already exist:
 
 - **Overlay** – per qubit: `risk_score`, `recent_shift`, `n_effective`. For layout,
   routing, qubit pinning or job queues.
 - **Run check** – did the device change between two benchmark runs?
+- **Receipt** – the answer to that, and what the data could have shown, to enclose with a result.
 
 And one contract: **if anything about an overlay is wrong, the latest snapshot is
 used, and the reason is reported.**
@@ -131,8 +132,50 @@ In a nightly job:
 False alarms on quiet synthetic devices (20 qubits, 30 days between the runs): none in
 120, with and without long memory.
 
+## Calibration receipt
+
+```bash
+emmy-noether receipt ibm_fez.csv --device ibm_fez --run 2026-12-21T02:00Z \
+    --baseline 2026-12-14T02:00Z --qubits 3,4,5 --attach results.json --out receipt.json
+emmy-noether verify-receipt receipt.json --input ibm_fez.csv --attach results.json
+```
+
+Writes `receipt.json` ([schema](schema/receipt-1.schema.json)) and the same in words as
+`receipt.md`. Without `--baseline` the run is compared with the state 14 days earlier (`--days`).
+
+| Part | Answers |
+|---|---|
+| `check` | did the device change between the runs? (as `emmy-noether check`) |
+| `limits` | which change would have been found, with a probability of at least 80 %? Per quantity, for all qubits and for a single qubit in use |
+| `memory` | which Hurst exponent could series of this length tell from independent noise? |
+| `data` | summary of the data audit |
+| `input`, `attachments` | SHA-256 of the history and of the benchmark's own files |
+| `method`, `program`, `profile` | settings and seeds |
+| `result_sha256` | hash of all of this except the time of issue: equal for equal input, settings and version |
+
+`limits` is the point: "no change found" means little if only a change by half would have
+been noticed. In simulations 80 % is reached at about three quarters of the stated size, so
+the limits are on the safe side.
+
+**What makes it trustworthy** is that anyone with the history can compute it again.
+`verify-receipt` does this and exits with 0 (confirmed) or 6 (not). This also catches a
+forger who corrects the hash. It needs the same program version.
+
+**Who issued it** is a question for a signature. The receipt is an ordinary file, so existing
+tools do that; no key ever goes to this program:
+
+```bash
+ssh-keygen -Y sign -n emmy-noether-receipt -f ~/.ssh/id_ed25519 receipt.json
+ssh-keygen -Y verify -n emmy-noether-receipt -f allowed_signers -I lab@example.org \
+    -s receipt.json.sig < receipt.json
+```
+
+A signature proves who issued a receipt and that it is unchanged, not that its content is
+right. And the receipt describes the calibration data, not the benchmark itself: changes
+that no calibrated quantity shows (crosstalk, a new compiler) are not covered.
+
 ## Tests
 
 `cargo test -p emmy-noether-signal -p emmy-noether-server` and
-`python signal/tests/test_integration.py` (program → file → Python → Qiskit layout);
+`python signal/tests/test_integration.py` (program → file → Python → Qiskit layout, receipt with signature);
 both run on GitHub for every push (`.github/workflows/tests.yml`).

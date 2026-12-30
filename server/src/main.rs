@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use emmy_noether_server::{analysis, audit, auth, browser, db, export, hash, import, launch, profiles, signal, site, views, web};
-use emmy_noether_signal::{decide, Decision, Policy};
+use emmy_noether_signal::{decide, Decision, FileHash, Policy, Receipt, RECEIPT_SCHEMA};
 
 #[derive(Parser)]
 #[command(name = "emmy-noether", version, about = "Calibration-history analytics for quantum processors")]
@@ -113,6 +113,51 @@ enum Cmd {
         #[arg(long, default_value = "auto")]
         profile: String,
     },
+    /// Write a receipt to enclose with a benchmark result: did the device
+    /// change, what would the data have shown, and from which files and settings
+    /// does this follow. As JSON, and as text in Markdown.
+    Receipt {
+        /// CSV or Excel file with the standard columns
+        file: PathBuf,
+        #[arg(long)]
+        device: String,
+        /// Time of the benchmark run (UTC; a date alone means the end of that day)
+        #[arg(long)]
+        run: String,
+        /// Time of the run compared with
+        #[arg(long, conflicts_with = "days")]
+        baseline: Option<String>,
+        /// Without a baseline: compare with the state this many days before the run
+        #[arg(long, default_value_t = 14)]
+        days: u32,
+        /// Qubits the benchmark uses, e.g. 3,4,5
+        #[arg(long, value_delimiter = ',')]
+        qubits: Vec<u32>,
+        /// Files of the benchmark (results, circuits), recorded with their SHA-256
+        #[arg(long)]
+        attach: Vec<PathBuf>,
+        /// JSON file to write; the text goes next to it as .md
+        #[arg(long, default_value = "receipt.json")]
+        out: PathBuf,
+        /// Platform profile, as for import
+        #[arg(long, default_value = "auto")]
+        profile: String,
+    },
+    /// Compute a receipt again from the calibration history and compare.
+    /// Exit status 0: confirmed, 6: not confirmed.
+    VerifyReceipt {
+        /// JSON file written by `receipt`
+        receipt: PathBuf,
+        /// The calibration history the receipt was made from
+        #[arg(long)]
+        input: PathBuf,
+        /// Files of the benchmark to compare with the recorded ones
+        #[arg(long)]
+        attach: Vec<PathBuf>,
+        /// TOML file, if the receipt was made with a profile of your own
+        #[arg(long)]
+        profile: Option<String>,
+    },
     /// List the built-in platform profiles and their quantities.
     Profiles,
     /// Write all pages and data as static files (for GitHub Pages and similar hosts).
@@ -206,6 +251,19 @@ fn read(file: &std::path::Path, profile: &str) -> Result<(Vec<analysis::Record>,
         p => profiles::Profile::load(p)?,
     };
     Ok((records, profile, hash::sha256_hex(&data)))
+}
+
+fn file_hashes(files: &[PathBuf]) -> Result<Vec<FileHash>> {
+    let one = |f: &PathBuf| -> Result<FileHash> {
+        let data = std::fs::read(f).with_context(|| format!("cannot open {}", f.display()))?;
+        Ok(FileHash { name: signal::file_name(&f.display().to_string()), sha256: hash::sha256_hex(&data) })
+    };
+    let mut out = files.iter().map(one).collect::<Result<Vec<_>>>()?;
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    if let Some(w) = out.windows(2).find(|w| w[0].name == w[1].name) {
+        anyhow::bail!("two attached files are called {}", w[0].name);
+    }
+    Ok(out)
 }
 
 /// Replaces a file in one step, so that a reader never sees half of it.
@@ -371,6 +429,43 @@ async fn run(cli: Cli, launched: bool) -> Result<u8> {
             let c = signal::check_run(&records, &device, &profile, &analysis::Settings::default(), run_time(&baseline)?, run_time(&run)?, &qubits)?;
             println!("{}", serde_json::to_string_pretty(&c)?);
             return Ok(c.verdict.exit_code());
+        }
+        Cmd::Receipt { file, device, run, baseline, days, qubits, attach, out, profile } => {
+            let (records, profile, sha256) = read(&file, &profile)?;
+            let source = audit::Source { name: file.display().to_string(), sha256, ..Default::default() };
+            let run = run_time(&run)?;
+            let baseline = match baseline {
+                Some(b) => run_time(&b)?,
+                None => run - chrono::Duration::days(days.into()),
+            };
+            let now = chrono::Utc::now();
+            let r = signal::receipt(&records, &source, &device, &profile, &analysis::Settings::default(), baseline, run, &qubits, file_hashes(&attach)?, now)?;
+            let text = signal::receipt_text(&r);
+            replace_file(&out, (serde_json::to_string_pretty(&r)? + "\n").as_bytes())?;
+            replace_file(&out.with_extension("md"), text.as_bytes())?;
+            println!("{text}\n-> {}, .md", out.display());
+        }
+        Cmd::VerifyReceipt { receipt, input, attach, profile } => {
+            let text = std::fs::read_to_string(&receipt).with_context(|| format!("cannot open {}", receipt.display()))?;
+            let v: serde_json::Value = serde_json::from_str(&text).context("the receipt is not a JSON file")?;
+            if v["schema"] != RECEIPT_SCHEMA {
+                anyhow::bail!("the file has schema {}, this program reads \"{RECEIPT_SCHEMA}\"", v["schema"]);
+            }
+            let r: Receipt = serde_json::from_value(v).context("the receipt is incomplete")?;
+            let (records, profile, sha256) = read(&input, profile.as_deref().unwrap_or(&r.profile))?;
+            let source = audit::Source { name: input.display().to_string(), sha256, ..Default::default() };
+            let files = file_hashes(&attach)?;
+            let problems = signal::verify_receipt(&r, &records, &source, &profile, &analysis::Settings::default(), &files)?;
+            for p in &problems {
+                println!("not confirmed: {p}");
+            }
+            if !problems.is_empty() {
+                return Ok(6);
+            }
+            println!("confirmed: computed again from {}, same result", input.display());
+            for a in r.attachments.iter().filter(|a| !files.iter().any(|f| f.name == a.name)) {
+                println!("not checked: {} (add --attach)", a.name);
+            }
         }
         Cmd::Profiles => {
             for (name, _) in profiles::BUILTIN {
