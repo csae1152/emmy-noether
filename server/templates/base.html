@@ -8,10 +8,7 @@
 (function () {
   var t = null;
   try { t = localStorage.getItem("en-theme"); } catch (e) {}
-  if (t !== "light" && t !== "dark") {
-    t = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-  }
-  document.documentElement.setAttribute("data-theme", t);
+  document.documentElement.setAttribute("data-theme", t === "light" ? "light" : "dark");
 })();
 </script>{% endif %}
 {% if !nav.gate_js.is_empty() %}<meta name="en-gate" content="{{ nav.gate_token }}">
