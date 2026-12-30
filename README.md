@@ -33,6 +33,8 @@ emmy-noether/
 │   │                         show long memory and a time-varying H(t)?
 │   ├── stage1b_forecast/    Stage 1b: does calibration history predict the
 │   │                         next calibration better than the snapshot?
+│   ├── stage1c_matrix/      Stage 1c: do history and level-shift detection
+│   │                         improve qubit selection, retry budgets, rankings?
 │   └── stage2_dd/           Stage 2 benchmark: noise-aware DD vs Qiskit's
 │                             default under 1/f noise (filter functions)
 ├── server/                  Web app: calibration-history analytics (import,

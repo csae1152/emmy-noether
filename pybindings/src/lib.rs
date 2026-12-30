@@ -31,6 +31,29 @@ fn estimate_hurst(series: Vec<f64>, dfa_min: usize, dfa_max: usize) -> PyResult<
     ))
 }
 
+/// Start indices of the segments after each detected level shift, i.e. the
+/// detector used by the web app. `refined` runs the two-pass variant.
+#[pyfunction]
+#[pyo3(signature = (series, min_seg = 10, penalty_factor = 8.0, refined = false))]
+fn detect_level_shifts(
+    series: Vec<f64>,
+    min_seg: usize,
+    penalty_factor: f64,
+    refined: bool,
+) -> PyResult<Vec<usize>> {
+    if series.iter().any(|v| !v.is_finite()) {
+        return Err(pyo3::exceptions::PyValueError::new_err(
+            "series contains NaN or infinite values",
+        ));
+    }
+    let detect = if refined {
+        emmy_noether_core::level_shift::detect_level_shifts_refined
+    } else {
+        emmy_noether_core::level_shift::detect_level_shifts
+    };
+    Ok(detect(&series, min_seg, penalty_factor).breaks)
+}
+
 /// DFA fluctuation function F(n) as a list of (n, F(n)) -- for checking
 /// whether log F(n) vs. log n is linear (otherwise a single H is questionable).
 #[pyfunction]
@@ -160,6 +183,7 @@ fn emmy_noether(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(estimate_local_hurst, m)?)?;
     m.add_function(wrap_pyfunction!(estimate_hurst, m)?)?;
     m.add_function(wrap_pyfunction!(dfa_fluctuation_curve, m)?)?;
+    m.add_function(wrap_pyfunction!(detect_level_shifts, m)?)?;
     m.add_function(wrap_pyfunction!(synthesize_dd_sequence, m)?)?;
     m.add_function(wrap_pyfunction!(dd_sequence_from_calibration, m)?)?;
     m.add_function(wrap_pyfunction!(predicted_fidelity, m)?)?;
