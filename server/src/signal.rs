@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use anyhow::{bail, Result};
 use chrono::{DateTime, Duration, Utc};
 use emmy_noether_core::estimate_hurst_dfa;
-use emmy_noether_core::level_shift::{detect_level_shifts, detect_level_shifts_refined, mad_sigma};
+use emmy_noether_core::level_shift::{detect_level_shifts_refined, mad_sigma};
 use emmy_noether_signal::{
     DeviceShift, FindingKind, Gap, Overlay, QuantitySignal, QubitSignal, RunCheck, RunFinding, RunVerdict, Shift,
     ShiftState, CHECK_SCHEMA, OVERLAY_SCHEMA,
@@ -126,57 +126,70 @@ fn round(v: f64) -> f64 {
     format!("{v:.3e}").parse().unwrap_or(v)
 }
 
-impl Series<'_> {
-    /// `None` below two minimum segments: no statement possible.
-    fn state(&self, p: &Profile, s: &Settings) -> Option<State> {
-        let min_seg = min_segment(p);
-        let n = self.x.len();
-        if n < 2 * min_seg {
-            return None;
-        }
-        let detect = if p.refine_shifts { detect_level_shifts_refined } else { detect_level_shifts };
-        let mut seg = detect(&self.x, min_seg, s.penalty_factor);
-        // a shift younger than the shortest segment is found, but placed too early
-        if seg.breaks.last() == Some(&(n - min_seg)) {
-            seg.breaks.pop();
-            let start = seg.breaks.last().copied().unwrap_or(0);
-            let b = best_split(&self.x[start..]) + start;
-            seg.breaks.push(b);
-            for (from, to) in [(start, b), (b, n)] {
-                let m = mean(&self.x[from..to]);
-                seg.segment_means[from..to].fill(m);
-            }
-        }
-        let r = seg.residuals(&self.x);
-        let sigma = mad_sigma(&r);
-        let square: f64 = r.iter().map(|v| v * v).sum();
-        let rho = if square > 0.0 { r.windows(2).map(|w| w[0] * w[1]).sum::<f64>() / square } else { 0.0 }.clamp(0.0, 0.99);
-        // long memory: averages gain less than the correlation of neighbours suggests
-        let hurst = if n >= s.min_len_for_alpha { estimate_hurst_dfa(&r, 4, n / 4) } else { None };
-        let effective = |k: usize| {
-            let k = k as f64;
-            let short = k * (1.0 - rho) / (1.0 + rho);
-            let long = hurst.map_or(k, |h| k.powf(2.0 - 2.0 * h.clamp(0.5, 0.99)));
-            short.min(long).max(1.0)
-        };
-
+/// `None` below two minimum segments: no statement possible.
+fn state(x: &[f64], p: &Profile, s: &Settings) -> Option<State> {
+    let min_seg = min_segment(p);
+    let n = x.len();
+    if n < 2 * min_seg {
+        return None;
+    }
+    // always refined: an earlier large shift must not hide the latest one
+    let mut seg = detect_level_shifts_refined(x, min_seg, s.penalty_factor);
+    // a shift younger than the shortest segment is found, but placed too early
+    if seg.breaks.last() == Some(&(n - min_seg)) {
+        seg.breaks.pop();
         let start = seg.breaks.last().copied().unwrap_or(0);
-        let (last, before) = (n - SUSPECT_VALUES, &self.x[start..n - SUSPECT_VALUES]);
-        let new = mean(&self.x[last..]);
-        let se = sigma * (mean_variance(SUSPECT_VALUES, rho) + 1.0 / effective(before.len())).sqrt();
-        if sigma > 0.0 && (new - mean(before)).abs() > SUSPECT_Z * se {
-            return Some(State {
-                jump: new - mean(before),
-                suspected: Some(last),
-                level: new,
-                n_effective: effective(SUSPECT_VALUES),
-                breaks: seg.breaks,
-                sigma,
-                rho,
-            });
+        let b = best_split(&x[start..]) + start;
+        seg.breaks.push(b);
+        for (from, to) in [(start, b), (b, n)] {
+            let m = mean(&x[from..to]);
+            seg.segment_means[from..to].fill(m);
         }
-        let jump = if start > 0 { seg.segment_means[start] - seg.segment_means[start - 1] } else { 0.0 };
-        Some(State { jump, suspected: None, level: seg.segment_means[n - 1], n_effective: effective(n - start), breaks: seg.breaks, sigma, rho })
+    }
+    let r = seg.residuals(x);
+    let sigma = mad_sigma(&r);
+    let square: f64 = r.iter().map(|v| v * v).sum();
+    let rho = if square > 0.0 { r.windows(2).map(|w| w[0] * w[1]).sum::<f64>() / square } else { 0.0 }.clamp(0.0, 0.99);
+    // long memory: averages gain less than the correlation of neighbours suggests
+    let hurst = if n >= s.min_len_for_alpha { estimate_hurst_dfa(&r, 4, n / 4) } else { None };
+    let effective = |k: usize| {
+        let k = k as f64;
+        let short = k * (1.0 - rho) / (1.0 + rho);
+        let long = hurst.map_or(k, |h| k.powf(2.0 - 2.0 * h.clamp(0.5, 0.99)));
+        short.min(long).max(1.0)
+    };
+
+    let start = seg.breaks.last().copied().unwrap_or(0);
+    let (last, before) = (n - SUSPECT_VALUES, &x[start..n - SUSPECT_VALUES]);
+    let new = mean(&x[last..]);
+    let se = sigma * (mean_variance(SUSPECT_VALUES, rho) + 1.0 / effective(before.len())).sqrt();
+    if sigma > 0.0 && (new - mean(before)).abs() > SUSPECT_Z * se {
+        return Some(State {
+            jump: new - mean(before),
+            suspected: Some(last),
+            level: new,
+            n_effective: effective(SUSPECT_VALUES),
+            breaks: seg.breaks,
+            sigma,
+            rho,
+        });
+    }
+    let jump = if start > 0 { seg.segment_means[start] - seg.segment_means[start - 1] } else { 0.0 };
+    Some(State { jump, suspected: None, level: seg.segment_means[n - 1], n_effective: effective(n - start), breaks: seg.breaks, sigma, rho })
+}
+
+/// Start of the current level if the shift to it is recent, confirmed or
+/// suspected. The segmentation shown on the pages finds a shift only when it is
+/// older than that.
+pub fn recent_shift(x: &[f64], p: &Profile, s: &Settings) -> Option<usize> {
+    let st = state(x, p, s)?;
+    let b = st.suspected.or(st.breaks.last().copied())?;
+    (b + p.recent_window_bins >= x.len()).then_some(b)
+}
+
+impl Series<'_> {
+    fn state(&self, p: &Profile, s: &Settings) -> Option<State> {
+        state(&self.x, p, s)
     }
 
     /// Probability that the next value is worse than the latest one by more
@@ -317,13 +330,17 @@ fn overlay(device: &str, series: &[Series], end: DateTime<Utc>, p: &Profile, s: 
             device_shifts.push(DeviceShift { at: c.at, state: ShiftState::Confirmed, qubits: c.qubits.len() });
         }
     }
-    let suspects: Vec<(usize, usize)> = states.iter().enumerate().filter_map(|(i, st)| Some((i, st.as_ref()?.suspected?))).collect();
-    let affected: BTreeSet<u32> = suspects.iter().map(|(i, _)| series[*i].qubit).collect();
-    let suspected_wide = affected.len() >= cluster_size(qubits.len(), series.len() as f64 * CHANCE, s);
+    // a fresh shift is confirmed on some qubits and still suspected on others: count both
+    let mut fresh: Vec<(usize, usize)> = states.iter().enumerate().filter_map(|(i, st)| Some((i, st.as_ref()?.suspected?))).collect();
+    let any_suspected = !fresh.is_empty();
+    fresh.extend(origin.iter().filter(|o| series[o.0].times[o.1] >= end - recent && !wide.contains(o)));
+    let affected: BTreeSet<u32> = fresh.iter().map(|(i, _)| series[*i].qubit).collect();
+    let suspected_wide = any_suspected && affected.len() >= cluster_size(qubits.len(), series.len() as f64 * CHANCE, s);
     if suspected_wide {
-        let mut t: Vec<DateTime<Utc>> = suspects.iter().map(|(i, b)| series[*i].times[*b]).collect();
+        let mut t: Vec<DateTime<Utc>> = fresh.iter().map(|(i, b)| series[*i].times[*b]).collect();
         t.sort_unstable();
         device_shifts.push(DeviceShift { at: t[t.len() / 2], state: ShiftState::Suspected, qubits: affected.len() });
+        wide.extend(fresh);
     }
     device_shifts.sort_by(|a, b| b.at.cmp(&a.at));
 

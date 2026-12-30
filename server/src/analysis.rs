@@ -48,7 +48,9 @@ pub struct Record {
 pub enum Status {
     /// Too few points for a reliable scaling exponent.
     InsufficientData,
-    /// A level shift was detected within the profile's recent window.
+    /// A level shift within the profile's recent window. Found by a faster
+    /// detection (see signal.rs); it joins the list of level shifts once the
+    /// new level has lasted for the minimum segment.
     RecentShift,
     /// DFA exponent >= 1 after shift removal: drift-dominated.
     Drift,
@@ -267,7 +269,7 @@ pub fn analyse_series(
         if n >= s.min_len_for_alpha { (dfa_alpha(&tv), dfa_alpha(&resid)) } else { (None, None) };
     let status = if n < s.min_len_for_alpha {
         Status::InsufficientData
-    } else if seg.breaks.last().is_some_and(|b| *b + profile.recent_window_bins >= n) {
+    } else if crate::signal::recent_shift(&tv, profile, s).is_some() {
         Status::RecentShift
     } else {
         match alpha_corr {
@@ -457,6 +459,33 @@ mod tests {
             assert_eq!(parse_time(ts).unwrap().to_rfc3339(), "2026-03-05T10:15:00+00:00", "{ts}");
         }
         assert_eq!(parse_time("2026-03-05").unwrap().to_rfc3339(), "2026-03-05T00:00:00+00:00");
+    }
+
+    #[test]
+    fn recent_shifts_are_reported_while_they_are_recent() {
+        for name in ["superconducting", "trapped-ion", "neutral-atom"] {
+            let p = Profile::builtin(name).unwrap();
+            let s = Settings::default();
+            let spec = p.params.iter().find(|s| s.transform == Transform::Log).unwrap();
+            let status = |ago: usize| {
+                let z = emmy_noether_core::generate_colored_noise(200, 0.5, 5);
+                let sd = (z.iter().map(|v| v * v).sum::<f64>() / 200.0).sqrt();
+                let t0 = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap().and_hms_opt(0, 0, 0).unwrap().and_utc();
+                let pts: Vec<(String, f64)> = (0..200)
+                    .map(|i| {
+                        let v = 0.1 * z[i] / sd + if i + ago >= 200 { 0.6 } else { 0.0 };
+                        ((t0 + Duration::seconds(p.step_s * i as i64)).to_rfc3339(), 1e-3 * v.exp())
+                    })
+                    .collect();
+                analyse_series("x", 0, spec, &pts, &p, &s).unwrap().status
+            };
+            let w = p.recent_window_bins;
+            for ago in [w / 2, w - 1] {
+                assert_eq!(status(ago), Status::RecentShift, "{name}: {ago} bins ago");
+            }
+            assert_ne!(status(0), Status::RecentShift, "{name}: no shift");
+            assert_ne!(status(w + 10), Status::RecentShift, "{name}: old shift");
+        }
     }
 
     fn device(param: &str, value: impl Fn(f64, bool) -> f64, step_h: i64, n: usize, shift_at: usize) -> Vec<Record> {
