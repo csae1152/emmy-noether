@@ -37,6 +37,8 @@ emmy-noether/
 │   │                         improve qubit selection, retry budgets, rankings?
 │   └── stage2_dd/           Stage 2 benchmark: noise-aware DD vs Qiskit's
 │                             default under 1/f noise (filter functions)
+├── signal/                  Contract for compilers and CI: per-qubit overlay (risk,
+│                             recent shift, n_effective), run check, fallback to the snapshot
 ├── server/                  Web app: calibration-history analytics (import,
 │                             level shifts, device-wide vs local, fleet view;
 │                             profiles for superconducting, ion-trap, neutral-atom)

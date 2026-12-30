@@ -5,14 +5,16 @@
 //!     emmy-noether import lab.csv --profile trapped-ion --db noether.db
 //!     emmy-noether serve --db noether.db          # http://localhost:8080
 //!     emmy-noether export --db noether.db --out site   # static site
-
+//!     emmy-noether overlay data/ibm_fez.csv --out signals          # for compilers
+//!     emmy-noether check data/ibm_fez.csv --device ibm_fez --baseline 2026-12-01 --run 2026-12-08
 
 use std::io::ErrorKind;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use emmy_noether_server::{analysis, audit, auth, browser, db, export, import, launch, profiles, site, web};
+use emmy_noether_server::{analysis, audit, auth, browser, db, export, hash, import, launch, profiles, signal, site, views, web};
+use emmy_noether_signal::{decide, Decision, Policy};
 
 #[derive(Parser)]
 #[command(name = "emmy-noether", version, about = "Calibration-history analytics for quantum processors")]
@@ -63,6 +65,54 @@ enum Cmd {
         #[arg(long)]
         strict: bool,
     },
+    /// Write per-qubit signals for compilers and job queues: risk score, recent
+    /// shifts, effective number of measurements. One file per device.
+    Overlay {
+        /// CSV or Excel file with the standard columns
+        file: PathBuf,
+        /// Folder for the files overlay-<device>.json / .parquet
+        #[arg(long, default_value = ".")]
+        out: PathBuf,
+        #[arg(long, value_enum, default_value = "json")]
+        format: Format,
+        /// Platform profile, as for import
+        #[arg(long, default_value = "auto")]
+        profile: String,
+    },
+    /// Say whether an overlay may be used, or why the snapshot has to be used
+    /// instead. Exit status 0: use it, 5: use the snapshot.
+    VerifyOverlay {
+        /// JSON file written by `overlay`
+        file: PathBuf,
+        #[arg(long)]
+        device: String,
+        /// Oldest acceptable calibration, e.g. 48h or 3d
+        #[arg(long, default_value = "48h")]
+        max_age: String,
+        /// Smallest acceptable share of qubits with enough data
+        #[arg(long, default_value_t = 0.5)]
+        min_usable: f64,
+    },
+    /// Did the device change between two benchmark runs? Prints JSON.
+    /// Exit status 0: no sign of it, 3: yes, 4: the data do not allow an answer.
+    Check {
+        /// CSV or Excel file with the standard columns
+        file: PathBuf,
+        #[arg(long)]
+        device: String,
+        /// Time of the run compared with (UTC; a date alone means the end of that day)
+        #[arg(long)]
+        baseline: String,
+        /// Time of the run in question
+        #[arg(long)]
+        run: String,
+        /// Qubits the benchmark uses, e.g. 3,4,5: changes on them count even if they are alone
+        #[arg(long, value_delimiter = ',')]
+        qubits: Vec<u32>,
+        /// Platform profile, as for import
+        #[arg(long, default_value = "auto")]
+        profile: String,
+    },
     /// List the built-in platform profiles and their quantities.
     Profiles,
     /// Write all pages and data as static files (for GitHub Pages and similar hosts).
@@ -92,6 +142,13 @@ enum Cmd {
     },
 }
 
+#[derive(Clone, Copy, PartialEq, clap::ValueEnum)]
+enum Format {
+    Json,
+    Parquet,
+    Both,
+}
+
 #[derive(clap::Args)]
 struct LoginArgs {
     /// User name for the sign-in page
@@ -113,7 +170,7 @@ async fn main() -> std::process::ExitCode {
     // started without a command, typically by a double click
     let launched = cli.cmd.is_none();
     match run(cli, launched).await {
-        Ok(()) => std::process::ExitCode::SUCCESS,
+        Ok(code) => std::process::ExitCode::from(code),
         Err(e) => {
             eprintln!("Error: {e:?}");
             if launched {
@@ -140,6 +197,32 @@ fn db_path(arg: Option<PathBuf>) -> Result<PathBuf> {
     Ok(p)
 }
 
+/// Records of a file in the standard format, the profile, and the hash of the file.
+fn read(file: &std::path::Path, profile: &str) -> Result<(Vec<analysis::Record>, profiles::Profile, String)> {
+    let data = std::fs::read(file).with_context(|| format!("cannot open {}", file.display()))?;
+    let records = import::parse_file(&data).with_context(|| format!("cannot read {}", file.display()))?;
+    let profile = match profile {
+        "auto" => profiles::Profile::detect(records.iter().map(|r| r.param.as_str())),
+        p => profiles::Profile::load(p)?,
+    };
+    Ok((records, profile, hash::sha256_hex(&data)))
+}
+
+/// Replaces a file in one step, so that a reader never sees half of it.
+fn replace_file(path: &std::path::Path, data: &[u8]) -> Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".{}.tmp", std::process::id()));
+    std::fs::write(&tmp, data)
+        .and_then(|_| std::fs::rename(&tmp, path))
+        .with_context(|| format!("cannot write {}", path.display()))
+}
+
+/// Time of a run; a date alone means the end of that day.
+fn run_time(text: &str) -> Result<chrono::DateTime<chrono::Utc>> {
+    let t = analysis::parse_time(text).with_context(|| format!("'{text}' is not a time (use e.g. 2026-12-24T06:00Z)"))?;
+    Ok(if text.trim().len() == 10 { t + chrono::Duration::seconds(86_399) } else { t })
+}
+
 /// Ctrl+C or, on Unix, SIGTERM (`docker stop`, systemd). A program that runs
 /// as process 1 of a container has to handle both itself.
 async fn stop_signal() {
@@ -156,7 +239,8 @@ async fn stop_signal() {
     let _ = tokio::signal::ctrl_c().await;
 }
 
-async fn run(cli: Cli, launched: bool) -> Result<()> {
+/// Exit status 0, or the one a command uses for its answer (see `Check`, `VerifyOverlay`).
+async fn run(cli: Cli, launched: bool) -> Result<u8> {
     // `serve` with its defaults, including those from the environment
     let cmd = match cli.cmd {
         Some(c) => c,
@@ -248,6 +332,46 @@ async fn run(cli: Cli, launched: bool) -> Result<()> {
                 anyhow::bail!("the data of at least one device are not good enough for conclusions");
             }
         }
+        Cmd::Overlay { file, out, format, profile } => {
+            let (records, profile, sha) = read(&file, &profile)?;
+            let all = signal::overlays(&records, &profile, &analysis::Settings::default(), &sha, chrono::Utc::now())?;
+            std::fs::create_dir_all(&out).with_context(|| format!("cannot create {}", out.display()))?;
+            for o in all {
+                let base = out.join(format!("overlay-{}", views::slug(&o.device)));
+                if format != Format::Parquet {
+                    replace_file(&base.with_extension("json"), (serde_json::to_string_pretty(&o)? + "\n").as_bytes())?;
+                }
+                if format != Format::Json {
+                    replace_file(&base.with_extension("parquet"), &signal::parquet(&o)?)?;
+                }
+                println!(
+                    "{}: {} of {} qubits rated, {} with a recent shift, {} recent device-wide shifts, data until {} -> {}",
+                    o.device,
+                    o.qubits.iter().filter(|q| q.usable).count(),
+                    o.qubits.len(),
+                    o.qubits.iter().filter(|q| q.recent_shift).count(),
+                    o.device_shifts.len(),
+                    o.data_until.format("%Y-%m-%d %H:%M UTC"),
+                    base.display(),
+                );
+            }
+        }
+        Cmd::VerifyOverlay { file, device, max_age, min_usable } => {
+            let policy = Policy { max_age: chrono::Duration::seconds(profiles::parse_duration(&max_age)?), min_usable };
+            match decide(std::fs::read_to_string(&file), &device, &policy, chrono::Utc::now()) {
+                Decision::Overlay(o) => println!("overlay: {:.0} % of the qubits rated, data until {}", 100.0 * o.usable_share(), o.data_until.to_rfc3339()),
+                Decision::Snapshot(reason) => {
+                    println!("snapshot: {reason}");
+                    return Ok(5);
+                }
+            }
+        }
+        Cmd::Check { file, device, baseline, run, qubits, profile } => {
+            let (records, profile, _) = read(&file, &profile)?;
+            let c = signal::check_run(&records, &device, &profile, &analysis::Settings::default(), run_time(&baseline)?, run_time(&run)?, &qubits)?;
+            println!("{}", serde_json::to_string_pretty(&c)?);
+            return Ok(c.verdict.exit_code());
+        }
         Cmd::Profiles => {
             for (name, _) in profiles::BUILTIN {
                 let p = profiles::Profile::load(name)?;
@@ -275,7 +399,8 @@ async fn run(cli: Cli, launched: bool) -> Result<()> {
                 if launch::is_running(running) {
                     let url = browser::visit_url(running);
                     println!("already running: {url}");
-                    return browser::open_and_wait(&url);
+                    browser::open_and_wait(&url)?;
+                    return Ok(0);
                 }
             }
             let db = db_path(cli.db)?;
@@ -316,5 +441,5 @@ async fn run(cli: Cli, launched: bool) -> Result<()> {
             }
         }
     }
-    Ok(())
+    Ok(0)
 }

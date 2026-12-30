@@ -14,6 +14,7 @@ pub mod hash;
 pub mod import;
 pub mod mapping;
 pub mod profiles;
+pub mod signal;
 pub mod site;
 pub mod table;
 pub mod views;

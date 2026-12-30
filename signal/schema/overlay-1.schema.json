@@ -1,0 +1,238 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Calibration overlay",
+  "description": "Per-qubit signals of one device, written by `emmy-noether overlay`. Readers must accept additional fields. The meaning of the fields and the rules for falling back to the snapshot are in signal/README.md.",
+  "type": "object",
+  "required": [
+    "schema",
+    "device",
+    "profile",
+    "generated_at",
+    "data_until",
+    "program",
+    "source_sha256",
+    "risk_margin",
+    "recent_days",
+    "device_shifts",
+    "qubits"
+  ],
+  "properties": {
+    "schema": {
+      "const": "emmy-noether-overlay/1"
+    },
+    "device": {
+      "type": "string",
+      "minLength": 1
+    },
+    "profile": {
+      "type": "string"
+    },
+    "generated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "data_until": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "program": {
+      "type": "string"
+    },
+    "source_sha256": {
+      "type": "string"
+    },
+    "risk_margin": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "recent_days": {
+      "type": "number",
+      "minimum": 0
+    },
+    "device_shifts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "at",
+          "state",
+          "qubits"
+        ],
+        "properties": {
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "state": {
+            "enum": [
+              "confirmed",
+              "suspected"
+            ]
+          },
+          "qubits": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      }
+    },
+    "qubits": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "qubit",
+          "usable",
+          "reasons",
+          "risk_score",
+          "recent_shift",
+          "n_effective",
+          "quantities"
+        ],
+        "properties": {
+          "qubit": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "usable": {
+            "type": "boolean"
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "risk_score": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 1
+          },
+          "recent_shift": {
+            "type": "boolean"
+          },
+          "n_effective": {
+            "type": "number",
+            "minimum": 0
+          },
+          "quantities": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "snapshot",
+                "measured_at",
+                "level",
+                "n_values",
+                "n_effective",
+                "risk",
+                "recent_shift"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "snapshot": {
+                  "type": "number"
+                },
+                "measured_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "level": {
+                  "type": "number"
+                },
+                "n_values": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "n_effective": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "risk": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "recent_shift": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "at",
+                        "state",
+                        "worse",
+                        "device_wide"
+                      ],
+                      "properties": {
+                        "at": {
+                          "type": "string",
+                          "format": "date-time"
+                        },
+                        "state": {
+                          "enum": [
+                            "confirmed",
+                            "suspected"
+                          ]
+                        },
+                        "worse": {
+                          "type": [
+                            "boolean",
+                            "null"
+                          ]
+                        },
+                        "device_wide": {
+                          "type": "boolean"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "if": {
+          "properties": {
+            "usable": {
+              "const": true
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "risk_score": {
+              "type": "number"
+            },
+            "reasons": {
+              "maxItems": 0
+            }
+          }
+        },
+        "else": {
+          "properties": {
+            "risk_score": {
+              "type": "null"
+            },
+            "reasons": {
+              "minItems": 1
+            }
+          }
+        }
+      }
+    }
+  }
+}

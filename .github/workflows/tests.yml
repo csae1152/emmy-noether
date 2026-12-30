@@ -1,0 +1,36 @@
+# Unit tests, and the way of a calibration signal from the program to a
+# Qiskit layout, on every push and pull request.
+name: Tests
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "paper/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: cargo test --locked --workspace
+      - run: cargo build --release --locked -p emmy-noether-server
+      - name: Python module
+        run: |
+          pip install maturin -r signal/tests/requirements.txt
+          maturin build --release -m pybindings/Cargo.toml -o dist
+          pip install --no-deps dist/*.whl
+      - run: python signal/tests/test_integration.py
+      - run: python benchmarks/stage1/test_fetch.py

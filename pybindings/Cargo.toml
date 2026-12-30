@@ -11,4 +11,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 emmy-noether-core = { path = "../core" }
+emmy-noether-signal = { path = "../signal" }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+serde_json = "1"
 pyo3 = { version = "0.23", features = ["extension-module"] }

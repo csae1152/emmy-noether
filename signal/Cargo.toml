@@ -1,0 +1,11 @@
+[package]
+name = "emmy-noether-signal"
+version = "0.1.0"
+edition = "2021"
+description = "Contract for calibration signals in compilers and CI: per-qubit overlay, loading rules with fallback to the snapshot"
+license = "MIT"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

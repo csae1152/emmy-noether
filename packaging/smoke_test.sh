@@ -31,6 +31,13 @@ grep -A3 'Import finished' result.html
 grep -q '8 level shifts (8 device-wide, 0 local)' <(tr -s ' \r\n' ' ' <result.html)
 curl -fsS -b jar "$url/?backend=smoke_dev" | grep -q 'Watch list'
 
+"$bin" overlay data.csv --out signals --format both
+test -s signals/overlay-smoke_dev.parquet
+"$bin" verify-overlay signals/overlay-smoke_dev.json --device smoke_dev --max-age 5000w | grep overlay:
+status=0; "$bin" verify-overlay nothing.json --device smoke_dev || status=$?; test $status = 5
+status=0; "$bin" check data.csv --device smoke_dev --baseline 2026-01-15 --run 2026-02-05 >check.json || status=$?
+test $status = 3
+
 "$bin" </dev/null | grep 'already running'
 test -n "$(find home -name noether.db)"
 echo "smoke test passed"

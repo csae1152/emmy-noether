@@ -1,5 +1,5 @@
 [workspace]
-members = ["core", "link", "pybindings", "server", "wasm"]
+members = ["core", "link", "signal", "pybindings", "server", "wasm"]
 resolver = "2"
 
 # browser build: small file, loaded over the network

@@ -334,7 +334,7 @@ pub fn analyse_all(records: &[Record], profile: &Profile, s: &Settings) -> (Vec<
 }
 
 /// Smallest k with P(X <= k) >= q for X ~ Poisson(lambda).
-fn poisson_quantile(lambda: f64, q: f64) -> usize {
+pub(crate) fn poisson_quantile(lambda: f64, q: f64) -> usize {
     let mut p = (-lambda).exp();
     let mut cdf = p;
     let mut k = 0usize;

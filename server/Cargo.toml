@@ -16,10 +16,11 @@ required-features = ["server"]
 
 [features]
 default = ["server"]
-server = ["dep:axum", "dep:clap", "dep:getrandom", "dep:tokio", "dep:webbrowser"]
+server = ["dep:axum", "dep:clap", "dep:getrandom", "dep:parquet", "dep:tokio", "dep:webbrowser"]
 
 [dependencies]
 emmy-noether-core = { path = "../core" }
+emmy-noether-signal = { path = "../signal" }
 anyhow = "1"
 askama = "0.14"
 calamine = { version = "0.40", features = ["chrono"] }
@@ -33,6 +34,7 @@ toml = "0.9"
 axum = { version = "0.8", features = ["multipart"], optional = true }
 clap = { version = "4", features = ["derive", "env"], optional = true }
 getrandom = { version = "0.2", optional = true }
+parquet = { version = "57", default-features = false, optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time"], optional = true }
 webbrowser = { version = "1", optional = true }
 

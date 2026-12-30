@@ -1,0 +1,6 @@
+jsonschema[format]>=4.20
+numpy
+pandas
+pyarrow
+qiskit>=2.0
+qiskit-ibm-runtime>=0.40

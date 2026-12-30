@@ -177,6 +177,50 @@ fn dd_chi(times: Vec<f64>, total_time: f64, t2_star: f64, beta: f64) -> PyResult
     ))
 }
 
+/// Loads a calibration overlay under the fallback contract of
+/// `emmy-noether-signal`. Never raises because of the file: returns
+/// `(overlay, None)`, with the overlay as a dict whose "qubits" are the usable
+/// ones by number, or `(None, reason)`: use the latest snapshot and log the reason.
+///
+/// `now`: ISO time for tests, the current time by default.
+#[pyfunction]
+#[pyo3(signature = (path, device, max_age_hours = 48.0, min_usable = 0.5, now = None))]
+fn load_overlay<'py>(
+    py: Python<'py>,
+    path: std::path::PathBuf,
+    device: &str,
+    max_age_hours: f64,
+    min_usable: f64,
+    now: Option<&str>,
+) -> PyResult<(Option<Bound<'py, PyAny>>, Option<String>)> {
+    use emmy_noether_signal::{decide, Decision, Policy};
+    let bad = |e: String| pyo3::exceptions::PyValueError::new_err(e);
+    let now = match now {
+        None => chrono::Utc::now(),
+        Some(t) => chrono::DateTime::parse_from_rfc3339(t).map_err(|e| bad(format!("now: {e}")))?.to_utc(),
+    };
+    if !(0.0..=1e6).contains(&max_age_hours) {
+        return Err(bad("max_age_hours must be between 0 and 1000000".into()));
+    }
+    let policy = Policy { max_age: chrono::Duration::seconds((max_age_hours * 3600.0) as i64), min_usable };
+    match decide(std::fs::read_to_string(path), device, &policy, now) {
+        Decision::Snapshot(reason) => Ok((None, Some(reason.to_string()))),
+        Decision::Overlay(o) => {
+            let text = serde_json::to_string(&o).map_err(|e| bad(e.to_string()))?;
+            let dict = py.import("json")?.call_method1("loads", (text,))?;
+            let qubits = pyo3::types::PyDict::new(py);
+            for q in dict.get_item("qubits")?.try_iter()? {
+                let q = q?;
+                if q.get_item("usable")?.extract()? {
+                    qubits.set_item(q.get_item("qubit")?, q)?;
+                }
+            }
+            dict.set_item("qubits", qubits)?;
+            Ok((Some(dict), None))
+        }
+    }
+}
+
 /// Python module definition.
 #[pymodule]
 fn emmy_noether(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -191,5 +235,6 @@ fn emmy_noether(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(plan_dd, m)?)?;
     m.add_function(wrap_pyfunction!(dd_chi, m)?)?;
     m.add_function(wrap_pyfunction!(plan_dd_robust, m)?)?;
+    m.add_function(wrap_pyfunction!(load_overlay, m)?)?;
     Ok(())
 }

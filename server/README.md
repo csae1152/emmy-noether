@@ -165,6 +165,12 @@ The limits are in the report and in `server/src/audit.rs`. The simulated noise
 has the persistence estimated from the data, so for very short series (no
 estimate possible) independent noise is assumed.
 
+## Signals for compilers and CI
+
+`emmy-noether overlay` writes per-qubit signals as JSON or Parquet,
+`verify-overlay` says whether they may be used, and `check` tells whether the
+device changed between two benchmark runs. See [`signal/README.md`](../signal/README.md).
+
 ## What else changed: cryostat, laser, log
 
 Files without qubits are context for the calibration history of a device that
