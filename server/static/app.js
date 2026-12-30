@@ -1,14 +1,11 @@
 // Charts for the Emmy Noether web app. Data come from the JSON endpoints in web.rs.
 (() => {
-  const INK = '#191919', INK2 = '#666666', RULE = '#e6e6e3';
-  const SYNC = '#f47230', LOCAL = '#257de0', SEG = '#191919';
-  // diverging: blue = better than usual, grey = usual, red = worse
-  const DIVERGING = ['#1757ac', '#6aabf1', '#efefef', '#f29a9a', '#b8292a'];
-  const base = {
-    textStyle: { fontFamily: 'system-ui, -apple-system, Segoe UI, Roboto, sans-serif', color: INK2 },
-    animation: false,
-  };
-  const axis = { axisLine: { lineStyle: { color: RULE } }, axisTick: { show: false }, axisLabel: { color: INK2 }, splitLine: { lineStyle: { color: RULE } } };
+  const FONT = 'system-ui, -apple-system, Segoe UI, Roboto, sans-serif';
+  // diverging: blue = better than usual, middle = usual, red = worse
+  const LIGHT = { INK: '#191919', INK2: '#666666', RULE: '#e6e6e3', SURFACE: '#ffffff', POINTER: '#b5b5b0', SYNC: '#f47230', LOCAL: '#257de0',
+                  DIVERGING: ['#1757ac', '#6aabf1', '#efefef', '#f29a9a', '#b8292a'] };
+  const DARK = { INK: '#e9eef6', INK2: '#94a3b8', RULE: '#243752', SURFACE: '#15243b', POINTER: '#4a6286', SYNC: '#f7874f', LOCAL: '#6fb0ff',
+                 DIVERGING: ['#7db8ff', '#3a72b8', '#22344f', '#b04a50', '#ff8a8b'] };
   // names from an imported file end up in tooltips, which are HTML
   const esc = t => String(t).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
   // `local.js` replaces fetchJson and go to serve pages analysed in the browser
@@ -27,6 +24,29 @@
     if (e.target.matches('select[data-refresh]')) e.target.form.requestSubmit(e.target.form.querySelector('[value="refresh"]'));
   });
   document.addEventListener('click', e => { if (e.target.closest?.('[data-print]')) window.print(); });
+  // navigation and theme; on the document because local.js replaces the page content
+  const narrow = window.matchMedia('(max-width: 800px)');
+  const navState = () => {
+    const shell = document.getElementById('shell');
+    if (!shell) return;
+    const open = narrow.matches ? shell.classList.contains('nav-open') : !shell.classList.contains('nav-hidden');
+    shell.querySelector('[data-toggle-nav]').setAttribute('aria-expanded', open);
+  };
+  narrow.addEventListener('change', () => { document.getElementById('shell')?.classList.remove('nav-open', 'nav-hidden'); navState(); });
+  document.addEventListener('click', e => {
+    const shell = document.getElementById('shell');
+    if (!shell) return;
+    if (e.target.closest?.('[data-toggle-nav]')) shell.classList.toggle(narrow.matches ? 'nav-open' : 'nav-hidden');
+    else if (!e.target.closest?.('.sidebar')) shell.classList.remove('nav-open');
+    navState();
+    charts.forEach(c => c.resize());
+    if (e.target.closest?.('[data-toggle-theme]')) {
+      const theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+      document.documentElement.dataset.theme = theme;
+      try { localStorage.setItem('en-theme', theme); } catch { /* not remembered */ }
+      render();
+    }
+  });
   document.addEventListener('submit', e => {
     const b = e.submitter;
     if (!b?.dataset.busy) return;
@@ -42,6 +62,10 @@
   function render() {
     charts.forEach(c => c.dispose());
     charts = [];
+    const { INK, INK2, RULE, SURFACE, POINTER, SYNC, LOCAL, DIVERGING } = document.documentElement.dataset.theme === 'dark' ? DARK : LIGHT;
+    const base = { textStyle: { fontFamily: FONT, color: INK2 }, animation: false };
+    const tip = { backgroundColor: SURFACE, borderColor: RULE, textStyle: { color: INK } };
+    const axis = { axisLine: { lineStyle: { color: RULE } }, axisTick: { show: false }, axisLabel: { color: INK2 }, splitLine: { lineStyle: { color: RULE } } };
 
     // ---- fleet heatmap -------------------------------------------------------
     const hm = document.getElementById('heatmap');
@@ -56,6 +80,7 @@
           ...base,
           grid: { left: 52, right: 24, top: 10, bottom: 78 },
           tooltip: {
+            ...tip,
             formatter: p => `${d.dates[p.value[0]].replace('T', ' ')} · Q${d.qubits[p.value[1]]}<br>${p.value[2] > 0 ? d.ends[0] : d.ends[1]} than usual by <b>${Math.abs(p.value[2]).toFixed(1)} sd</b>`,
           },
           xAxis: { type: 'category', data: d.dates, ...axis, splitLine: { show: false }, axisLabel: { color: INK2, interval: Math.max(0, Math.floor(d.dates.length / 8) - 1), formatter: v => v.replace('T', ' ') } },
@@ -87,7 +112,7 @@
         const pt = e => ({ value: [e.time, e.qubit, e.size_sd, e.param, e.n_sync, e.neutral, e.date], symbolRotate: e.size_sd > 0 ? 0 : 180 });
         const mk = (name, color, data) => ({
           name, type: 'scatter', symbol: 'triangle', symbolSize: v => 7 + Math.min(9, Math.abs(v[2]) * 1.5),
-          itemStyle: { color, borderColor: '#ffffff', borderWidth: 1 }, data, z: 3,
+          itemStyle: { color, borderColor: SURFACE, borderWidth: 1 }, data, z: 3,
           tooltip: { formatter: p => `${p.value[6].replace('T', ' ')} · Q${p.value[1]} · ${esc(p.value[3])}<br>${p.seriesName}, ${p.value[5] ? (p.value[2] > 0 ? 'higher' : 'lower') : (p.value[2] > 0 ? 'worse' : 'better')} by <b>${Math.abs(p.value[2]).toFixed(1)} sd</b><br>${p.value[4]} qubits shifted at about the same time` },
         });
         // device-wide events run through all panels
@@ -104,8 +129,8 @@
           legend: { top: 0, left: 0, textStyle: { color: INK }, itemWidth: 12, data: ['Device-wide', 'Local'] },
           title: [...(log ? [title(1, 'Log')] : []), ...lanes.map((c, i) => title(first + i, c.unit ? `${c.name} (${c.unit})` : c.name))],
           grid: grids,
-          axisPointer: { link: [{ xAxisIndex: 'all' }], lineStyle: { color: '#b5b5b0' } },
-          tooltip: { confine: true },
+          axisPointer: { link: [{ xAxisIndex: 'all' }], lineStyle: { color: POINTER } },
+          tooltip: { ...tip, confine: true },
           xAxis: grids.map((_, i) => ({ type: 'time', gridIndex: i, min: d.period[0], max: d.period[1], ...axis,
             axisLabel: { ...axis.axisLabel, show: i === 0 || i === grids.length - 1 }, splitLine: { show: i === 0, lineStyle: { color: RULE } } })),
           yAxis: grids.map((_, i) => i === 0
@@ -116,7 +141,7 @@
             { ...mk('Device-wide', SYNC, d.shifts.filter(e => e.synchronous).map(pt)), markLine: marks },
             mk('Local', LOCAL, d.shifts.filter(e => !e.synchronous).map(pt)),
             ...(log ? [{ name: 'Log', type: 'scatter', xAxisIndex: 1, yAxisIndex: 1, symbol: 'diamond', symbolSize: 12, cursor: 'default',
-              itemStyle: { color: INK, borderColor: '#ffffff', borderWidth: 1 }, data: d.notes.map(n => [n[0], 0.5, n[1]]), markLine: marks, z: 3,
+              itemStyle: { color: INK, borderColor: SURFACE, borderWidth: 1 }, data: d.notes.map(n => [n[0], 0.5, n[1]]), markLine: marks, z: 3,
               tooltip: { formatter: p => `${p.value[0].slice(0, 16).replace('T', ' ')}<br><b>${esc(p.value[2])}</b>` } }] : []),
             ...lanes.map((c, i) => ({
               name: esc(c.name), type: 'line', xAxisIndex: first + i, yAxisIndex: first + i, showSymbol: false, cursor: 'default',
@@ -150,7 +175,7 @@
             ...base,
             legend: { top: 0, right: 0, textStyle: { color: INK }, itemWidth: 14, data: ['calibration value', 'segment mean'] },
             grid: { left: 64, right: 24, top: 30, bottom: 30 },
-            tooltip: { trigger: 'axis', valueFormatter: fmt },
+            tooltip: { ...tip, trigger: 'axis', valueFormatter: fmt },
             xAxis: { type: 'time', ...axis },
             yAxis: { type: s.log_axis ? 'log' : 'value', scale: true,
                      max: s.unit_interval ? (v => Math.min(1 / scale, v.max + (v.max - v.min) * 0.05)) : null, name: unit, nameTextStyle: { color: INK2 }, ...axis,
@@ -160,7 +185,7 @@
                 data: s.dates.map((d, i) => [d, s.values[i] * scale]),
                 markLine: { symbol: 'none', silent: true, label: { formatter: 'shift', color: INK2, fontSize: 11 },
                             lineStyle: { color: SYNC, type: 'dashed', width: 1.25 }, data: s.break_dates.map(d => ({ xAxis: d })) } },
-              { name: 'segment mean', type: 'line', step: 'end', showSymbol: false, lineStyle: { width: 2, color: SEG }, itemStyle: { color: SEG },
+              { name: 'segment mean', type: 'line', step: 'end', showSymbol: false, lineStyle: { width: 2, color: INK }, itemStyle: { color: INK },
                 data: s.dates.map((d, i) => [d, s.seg_means[i] * scale]) },
             ],
           });
@@ -169,4 +194,5 @@
     }
   }
   render();
+  navState();
 })();
