@@ -30,7 +30,7 @@ import numpy as np
 import pandas as pd
 
 import emmy_noether as en
-from matrix_lib import STRATEGIES, TASKS, Config, compare, drop_repeats, estimate_series, load
+from matrix_lib import TASKS, Config, compare, drop_repeats, estimate_series, load, oracle_series
 from run_benchmark import SIMPLE, cell, decide, matrix, run_backend
 
 DAYS, QUBITS = 365, 50
@@ -95,12 +95,12 @@ def main() -> None:
         for t in TASKS:
             rows.append(dict(scenario=kind + (" thinned" if thin else ""), seed=seed, task=t, **d[t],
                              **{f"{s} vs {v}": 100 * cell(m, t, s, v).effect for s, v in
-                                (*((s, "snapshot") for s in (*SIMPLE, "noether")), *(("noether", s) for s in SIMPLE))}))
+                                (*((s, "snapshot") for s in (*SIMPLE, "noether")), *(("noether", s) for s in SIMPLE), ("oracle", "ewma"), ("oracle", "noether"))}))
     r = pd.DataFrame(rows)
     r.to_csv(os.path.join(args.out, "validation.csv"), index=False)
     num = [c for c in r.columns if " vs " in c]
     table = r.groupby(["scenario", "task"], sort=False)[num].median().round(1)
-    for key in ("history", "regimes"):
+    for key in ("history", "regimes", "detector"):
         table[key] = r.groupby(["scenario", "task"], sort=False)[key].agg(
             lambda v: ", ".join(f"{n}× {k}" for k, n in v.value_counts().items()))
     pd.set_option("display.width", 250, "display.max_columns", 20, "display.max_colwidth", 60)
@@ -117,6 +117,11 @@ def main() -> None:
     before, after = estimate_series(x, cfg), estimate_series(y, cfg)
     blind = all(np.array_equal(a[:200], b[:200], equal_nan=True) for a, b in zip(before, after))
 
+    # the oracle: right level from the first value after the shift, nothing earlier
+    z = np.where(np.arange(100) < 60, 1.0, 3.0) + 0.01 * np.random.default_rng(1).normal(size=100)
+    o = oracle_series(z, z, cfg)
+    bound = np.isclose(o[59], z[:60].mean()) and np.isclose(o[60], z[60]) and np.isclose(o[99], z[60:].mean())
+
     # repeated reports are not measurements
     v = np.repeat(device("static", 1)[:120], 3, axis=0)
     w = v.copy()
@@ -129,6 +134,12 @@ def main() -> None:
                       columns=["backend", "calibrated_at", "qubit", "param", "value"])
     a = np.exp(load(df)["b"][0][:, 0, 0])
     loaded = np.allclose(a, [0.2, np.nan, 0.3, np.nan], equal_nan=True)
+    # with measurement times: a copy is dropped, an equal new value is kept
+    df = pd.DataFrame([("b", f"2026-01-0{d}T09:00:00Z", 0, p, 0.1, f"2026-01-0{m}T05:00:00Z") for d, m in ((1, 1), (2, 1), (3, 3))
+                       for p in ("t1", "t2", "readout_error", "sx_error")],
+                      columns=["backend", "calibrated_at", "qubit", "param", "value", "measured_at"])
+    a = np.exp(load(df)["b"][0][:, 0, 0])
+    loaded = loaded and np.allclose(a, [0.1, np.nan, 0.1], equal_nan=True)
 
     m1, m2 = (job(("shifts", 0, 0.4))[3] for _ in range(2))
     alarms = {h: false_alarms(1000, h) for h in (0.5, 0.7)}
@@ -150,6 +161,12 @@ def main() -> None:
         "static: history helps qubit selection": share("static", choose, "history", "yes") >= 0.9,
         "static: regime detection is not credited": share("static", TASKS, "regimes", "yes") == 0,
         "shifts: history helps qubit selection": share("shifts", choose, "history", "yes") >= 0.9,
+        "oracle: mean since the shift, from the day of the shift": bound,
+        "drift, static: a perfect detector is not credited": share("drift", TASKS, "detector", "yes") == 0
+            and share("static", TASKS, "detector", "yes") == 0,
+        "shifts, regimes: a perfect detector is credited (success rate, ranking)":
+            share("shifts", ("esp", "ranking"), "detector", "yes") >= 0.8
+            and share("regimes", ("esp", "ranking"), "detector", "yes") >= 0.8,
         "regimes: regime detection is credited (success rate, ranking)":
             share("regimes", ("esp", "ranking"), "regimes", "yes") >= 0.8,
     }

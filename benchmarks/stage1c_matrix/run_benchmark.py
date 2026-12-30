@@ -5,8 +5,8 @@ the decisions a compiler takes, or is the latest snapshot just as good?
     python run_benchmark.py ../stage1/data/ibm_fez.csv --out results/ibm_fez
 
 Input: the CSV of ../stage1/fetch_ibm_history.py (backend, calibrated_at, qubit,
-param, value). Output: report.md (answer and matrix), matrix.csv, details.csv,
-matrix.png, run.json (settings, versions and hashes to reproduce the numbers).
+param, value). Output: report.md (answer and matrix), matrix.csv, ledger.csv (loss per day),
+details.csv, matrix.png, run.json (settings, versions and hashes to reproduce the numbers).
 The questions, losses and decision rules are described in README.md.
 """
 
@@ -24,7 +24,7 @@ from multiprocessing import Pool
 import numpy as np
 import pandas as pd
 
-from matrix_lib import PARAMS, REGIMES, STRATEGIES, TASKS, Config, compare, estimate_series, evaluate, load
+from matrix_lib import REGIMES, STRATEGIES, TASKS, Config, compare, estimate_series, evaluate, load, oracle_series
 
 SCHEMA = "emmy-noether-calibration-benchmark/1"
 TASK_NAMES = {
@@ -35,16 +35,18 @@ TASK_NAMES = {
     "ranking": "Qubit ranking over 4 weeks",
 }
 NAMES = {"snapshot": "snapshot", "rolling": "moving average", "long_mean": "long-run mean", "ewma": "exp. average",
-         "change_point": "change points only", "noether": "noether"}
+         "change_point": "change points only", "noether": "noether", "oracle": "oracle"}
 SIMPLE = ("rolling", "long_mean", "ewma")                      # averages without regime detection
 COLUMNS = [*((s, "snapshot") for s in (*SIMPLE, "change_point", "noether")),
            *(("noether", s) for s in SIMPLE), ("noether", "change_point")]
+BOUND = [("oracle", "snapshot"), *(("oracle", s) for s in SIMPLE), ("oracle", "noether")]
 MARK = {"better": "✓", "worse": "✗", "same": "=", "unclear": "?", "too little data": "–"}
 
 
 def _series(task):
-    x, cfg = task
-    return estimate_series(x, cfg)
+    seen, truth, cfg = task
+    est, se, spread, flag = estimate_series(seen, cfg)
+    return np.column_stack([est, oracle_series(seen, truth, cfg)]), se, spread, flag
 
 
 def run_backend(x: np.ndarray, cfg: Config, thin: float = 0.0, pool=None):
@@ -54,7 +56,7 @@ def run_backend(x: np.ndarray, cfg: Config, thin: float = 0.0, pool=None):
         rng = np.random.default_rng(cfg.seed)
         seen[rng.random(len(x)) < thin] = np.nan
     n, nq, np_ = x.shape
-    jobs = [(seen[:, q, p], cfg) for q in range(nq) for p in range(np_)]
+    jobs = [(seen[:, q, p], x[:, q, p], cfg) for q in range(nq) for p in range(np_)]
     res = pool.map(_series, jobs, chunksize=8) if pool else [_series(j) for j in jobs]
     shape = lambda i, *tail: np.stack([r[i] for r in res], axis=1).reshape(n, nq, np_, *tail)
     return evaluate(x, seen, shape(0, len(STRATEGIES)), shape(1), shape(2), shape(3), cfg)
@@ -68,16 +70,33 @@ def matrix(loss: pd.DataFrame, cfg: Config) -> pd.DataFrame:
             g = t if regime == "all" else t[t["regime"] == REGIMES.index(regime)]
             if g.empty:
                 rows += [dict(task=task, regime=regime, strategy=s, versus=v, days=0, blocks=0,
-                              verdict="too little data") for s, v in COLUMNS]
+                              verdict="too little data") for s, v in COLUMNS + BOUND]
                 continue
             daily = g.groupby(["day", "strategy"])["loss"].sum().unstack()
             count = g.groupby(["day", "strategy"])["weight"].sum().unstack()[0].sum()
-            for s, v in COLUMNS:
+            for s, v in COLUMNS + BOUND:
                 a, b = daily[STRATEGIES.index(s)].to_numpy(), daily[STRATEGIES.index(v)].to_numpy()
                 rows.append(dict(task=task, regime=regime, strategy=s, versus=v,
                                  loss=a.sum() / count, loss_versus=b.sum() / count,
                                  **compare(daily.index.to_numpy(), a, b, cfg)))
     return pd.DataFrame(rows)
+
+
+def make_ledger(loss: pd.DataFrame, days: np.ndarray, cfg: Config) -> pd.DataFrame:
+    """Loss per day, task and strategy, and what it gains against the snapshot
+    (negative: history did harm that day)."""
+    g = loss.groupby(["task", "day", "strategy"])[["loss", "weight"]].sum()
+    t = (g["loss"] / g["weight"]).unstack()
+    t.columns = [STRATEGIES[i] for i in t.columns]
+    main = loss.sort_values("weight", kind="stable").groupby(["task", "day"])["regime"].last()
+    out = t.rename_axis(columns="strategy").stack().rename("loss").reset_index()
+    key = pd.MultiIndex.from_frame(out[["task", "day"]])
+    out["gain"] = t["snapshot"].reindex(key).to_numpy() - out["loss"]
+    out["regime"] = [REGIMES[i] for i in main.reindex(key)]
+    out["date"] = pd.to_datetime(days[out["day"]]).strftime("%Y-%m-%d")
+    order = {n: i for i, n in enumerate((*TASKS, *STRATEGIES))}
+    out = out.sort_values(["task", "day", "strategy"], key=lambda c: c.map(order) if c.name != "day" else c)
+    return out[["date", "task", "regime", "strategy", "loss", "gain"]].reset_index(drop=True)
 
 
 def cell(m: pd.DataFrame, task: str, s: str, v: str, regime: str = "all") -> pd.Series:
@@ -90,14 +109,17 @@ def decide(m: pd.DataFrame, cfg: Config) -> dict[str, dict[str, str]]:
     for task in TASKS:
         history = [cell(m, task, s, "snapshot") for s in (*SIMPLE, "noether")]
         regime = [cell(m, task, "noether", v) for v in SIMPLE]
+        bound = [cell(m, task, "oracle", v) for v in SIMPLE]
         no_gain = lambda c: c.high <= cfg.same                  # a relevant gain is ruled out
+        wins = lambda cells: ("too little data" if any(c.verdict == "too little data" for c in cells)
+                              else "yes" if all(c.verdict == "better" for c in cells)
+                              else "no" if any(no_gain(c) for c in cells) else "unclear")
         out[task] = {
             "history": "too little data" if any(c.verdict == "too little data" for c in history)
             else "yes" if any(c.verdict == "better" for c in history)
             else "no" if all(no_gain(c) for c in history) else "unclear",
-            "regimes": "too little data" if any(c.verdict == "too little data" for c in regime)
-            else "yes" if all(c.verdict == "better" for c in regime)
-            else "no" if any(no_gain(c) for c in regime) else "unclear",
+            "regimes": wins(regime),
+            "detector": wins(bound),
         }
     return out
 
@@ -115,9 +137,12 @@ def headline(d: dict) -> list[str]:
     for key, yes, no in (("history", "**History helps** (at least one history strategy beats the snapshot)",
                           "**The latest snapshot is as good or better**"),
                          ("regimes", "**Regime detection helps** (noether beats every simple average)",
-                          "**Regime detection brings nothing over a simple average**")):
+                          "**Regime detection brings nothing over a simple average**"),
+                         ("detector", "**A better shift detector could pay off** (even over the best simple average)",
+                          "**A better shift detector is not worth building** (a perfect one would gain nothing relevant)")):
         for value, label in (("yes", yes), ("no", no), ("unclear", "Not decided by these data, "
-                             + ("history vs. snapshot" if key == "history" else "regime detection vs. simple averages")),
+                             + {"history": "history vs. snapshot", "regimes": "regime detection vs. simple averages",
+                                "detector": "value of a better detector"}[key]),
                              ("too little data", "Too little data, " + key)):
             if names(key, value):
                 lines.append(f"- {label}: {names(key, value)}.")
@@ -126,7 +151,7 @@ def headline(d: dict) -> list[str]:
     return lines
 
 
-def report(name: str, x: np.ndarray, m: pd.DataFrame, extra: pd.DataFrame, cfg: Config, args) -> str:
+def report(name: str, x: np.ndarray, m: pd.DataFrame, extra: pd.DataFrame, ledger: pd.DataFrame, cfg: Config, args) -> str:
     d = decide(m, cfg)
     e = extra.groupby(["measure", "strategy"])["value"].mean().unstack()
     n, nq, _ = x.shape
@@ -143,6 +168,26 @@ def report(name: str, x: np.ndarray, m: pd.DataFrame, extra: pd.DataFrame, cfg: 
          "|---|" + "---|" * len(COLUMNS)]
     for task in TASKS:
         L.append(f"| {TASK_NAMES[task]} | " + " | ".join(text(cell(m, task, s, v)) for s, v in COLUMNS) + " |")
+    L += ["", "## Bound: perfect shift detection", "",
+          "The *oracle* knows on the day of a shift that it happened (from the complete series), and averages from there. "
+          "No real program can do that; it shows how much a better detector could gain at most.", "",
+          "| Task | " + " | ".join(f"oracle vs. {NAMES[v]}" for _, v in BOUND) + " |", "|---|" + "---|" * len(BOUND)]
+    for task in TASKS:
+        L.append(f"| {TASK_NAMES[task]} | " + " | ".join(text(cell(m, task, s, v)) for s, v in BOUND) + " |")
+    L += ["", "## By quarter", "",
+          "Reduction of the loss against the snapshot, without intervals: where did history help, where did it hurt? "
+          "The daily values are in `ledger.csv`.", ""]
+    q = ledger.assign(quarter=pd.PeriodIndex(ledger["date"], freq="Q").astype(str))
+    q = q.groupby(["quarter", "task", "strategy"])["loss"].sum().unstack()
+    quarters = sorted(q.index.get_level_values(0).unique())
+    L += ["| Task | Strategy | " + " | ".join(quarters) + " | Days with less loss |", "|---|---|" + "---|" * (len(quarters) + 1)]
+    for task in TASKS:
+        for s in ("ewma", "noether"):
+            v = [100 * (1 - q.loc[(k, task), s] / q.loc[(k, task), "snapshot"]) if (k, task) in q.index
+                 and q.loc[(k, task), "snapshot"] > 0 else np.nan for k in quarters]
+            days = ledger[(ledger.task == task) & (ledger.strategy == s)]["gain"]
+            L.append(f"| {TASK_NAMES[task]} | {NAMES[s]} | " + " | ".join("–" if np.isnan(i) else f"{i:+.0f} %" for i in v)
+                     + (f" | {100 * (days > 0).mean():.0f} % |" if len(days) else " | – |"))
     L += ["", "## By regime", "",
           "Regimes are assigned in hindsight. *calm*: no recent shift; *fresh*: up to 14 days after a level shift; "
           "*sparse*: fewer than 60 days of history or more than 25 % of the last 28 days missing; *crossing*: a shift "
@@ -235,16 +280,18 @@ def main() -> None:
         data = load(pd.read_csv(args.csv), args.keep_repeats)
     except ValueError as e:
         sys.exit(f"error: {e}")
-    ms, details, reports = {}, [], []
+    ms, details, reports, ledgers = {}, [], [], []
     with Pool(args.procs) as pool:
-        for name, (x, _, qubits) in data.items():
+        for name, (x, days, qubits) in data.items():
             print(f"{name}: {len(qubits)} qubits, {len(x)} days", file=sys.stderr, flush=True)
             if len(x) < cfg.first_origin + 2 or len(qubits) < 10:
                 print("  skipped: needs at least 16 days and 10 qubits", file=sys.stderr)
                 continue
             loss, extra = run_backend(x, cfg, args.thin, pool)
             ms[name] = matrix(loss, cfg)
-            reports.append(report(name, x, ms[name], extra, cfg, args))
+            ledger = make_ledger(loss, days, cfg)
+            ledgers.append(ledger.assign(backend=name))
+            reports.append(report(name, x, ms[name], extra, ledger, cfg, args))
             extra["strategy"] = [STRATEGIES[i] for i in extra["strategy"]]
             details.append(extra.groupby(["measure", "strategy"])["value"].mean().reset_index().assign(backend=name))
     if not ms:
@@ -252,13 +299,14 @@ def main() -> None:
     p = lambda f: os.path.join(args.out, f)
     pd.concat([m.assign(backend=k) for k, m in ms.items()]).to_csv(p("matrix.csv"), index=False, float_format="%.8g")
     pd.concat(details).to_csv(p("details.csv"), index=False, float_format="%.8g")
+    pd.concat(ledgers).to_csv(p("ledger.csv"), index=False, float_format="%.8g")
     with open(p("report.md"), "w", encoding="utf-8") as f:
         f.write("\n\n".join(reports))
     plot(ms, p("matrix.png"))
     here = os.path.dirname(os.path.abspath(__file__))
     with open(p("run.json"), "w") as f:
         json.dump({"schema": SCHEMA, "input": os.path.basename(args.csv), "input_sha256": sha256(args.csv),
-                   "matrix_sha256": sha256(p("matrix.csv")),
+                   "matrix_sha256": sha256(p("matrix.csv")), "ledger_sha256": sha256(p("ledger.csv")),
                    "code_sha256": {n: sha256(os.path.join(here, n)) for n in ("matrix_lib.py", "run_benchmark.py")},
                    "config": asdict(cfg), "thin": args.thin, "keep_repeats": args.keep_repeats,
                    "answer": {k: decide(m, cfg) for k, m in ms.items()},

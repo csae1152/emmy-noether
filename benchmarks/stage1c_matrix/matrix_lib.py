@@ -16,7 +16,8 @@ from scipy.stats import rankdata, t as student_t
 import emmy_noether as en
 
 PARAMS = ("t1", "t2", "readout_error", "sx_error")
-STRATEGIES = ("snapshot", "rolling", "long_mean", "ewma", "change_point", "noether")
+STRATEGIES = ("snapshot", "rolling", "long_mean", "ewma", "change_point", "noether", "oracle")
+REAL = STRATEGIES[:-1]                      # the oracle knows the shifts in hindsight: a bound, not a strategy
 NOETHER = STRATEGIES.index("noether")
 REGIMES = ("calm", "fresh", "sparse", "crossing")
 TASKS = ("layout", "pinning", "esp", "retry", "ranking")
@@ -71,13 +72,19 @@ class Config:
 def load(df: pd.DataFrame, keep_repeats: bool = False) -> dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]]:
     """backend -> (values [day, qubit, quantity], days, qubit numbers).
 
-    The last value of a day counts. A value identical to the one before is a
-    repeated report, not a new measurement: it would make the snapshot look
-    perfect, because it "predicts" its own copy. It is treated as missing.
+    The last value of a day counts. A repeated report of an old value is not a
+    new measurement: it would make the snapshot look perfect, because it
+    "predicts" its own copy. It is treated as missing. Repetitions are
+    recognised by the time of the measurement (`measured_at`) or, in files
+    without it, by a value identical to the one before.
     """
     df = df[df["param"].isin(PARAMS)].copy()
     df["day"] = pd.to_datetime(df["calibrated_at"], utc=True, format="ISO8601").dt.floor("D")
     df["stamp"] = pd.to_datetime(df["calibrated_at"], utc=True, format="ISO8601")
+    own_time = "measured_at" in df.columns and df["measured_at"].notna().all()
+    df = df.sort_values("stamp", kind="stable")
+    if own_time and not keep_repeats:
+        df = df.drop_duplicates(["backend", "qubit", "param", "measured_at"], keep="first")
     out = {}
     for backend, g in df.sort_values("stamp", kind="stable").groupby("backend"):
         missing = [p for p in PARAMS if p not in set(g["param"])]
@@ -92,7 +99,7 @@ def load(df: pd.DataFrame, keep_repeats: bool = False) -> dict[str, tuple[np.nda
         x[~(x > 0)] = np.nan
         x[:, :, 2:] = np.where(x[:, :, 2:] >= 0.5, np.nan, x[:, :, 2:])   # not a working qubit
         x = np.log(x)
-        if not keep_repeats:
+        if not keep_repeats and not own_time:
             drop_repeats(x)
         out[str(backend)] = (x, days.to_numpy(), qubits)
     return out
@@ -115,14 +122,14 @@ def robust_sigma(r: np.ndarray) -> float:
 
 
 def estimate_series(x: np.ndarray, cfg: Config) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """All strategies for one series. Returns
+    """All strategies for one series, without the oracle. Returns
       est     [day, strategy]   estimate of the current log value
       se      [day]             standard error of the noether estimate
       spread  [day]             spread of a single value around the level
       flag    [day]             noether: do not trust this estimate
     """
     n = len(x)
-    est = np.full((n, len(STRATEGIES)), np.nan)
+    est = np.full((n, len(REAL)), np.nan)
     se, spread = np.full(n, np.nan), np.full(n, np.nan)
     flag = np.zeros(n, dtype=bool)
     obs = np.nonzero(np.isfinite(x))[0]
@@ -177,6 +184,26 @@ def estimate_series(x: np.ndarray, cfg: Config) -> tuple[np.ndarray, np.ndarray,
         gaps = 1 - np.sum(seen > t - window) / window
         flag[t] = suspect or len(cur) < cfg.young_points or gaps > cfg.gap_share
     return est, se, spread, flag
+
+
+def oracle_series(seen: np.ndarray, truth: np.ndarray, cfg: Config) -> np.ndarray:
+    """Mean since the last level shift, with every shift known on the day it
+    happens. The shifts are those found in the complete series, so this is what
+    `change_point` could reach with a perfect detector. It knows when the level
+    changes, not what the new level is."""
+    n = len(seen)
+    out = np.full(n, np.nan)
+    idx = np.nonzero(np.isfinite(truth))[0]
+    breaks = en.detect_level_shifts(truth[idx].tolist(), cfg.min_seg, cfg.penalty, True) if len(idx) >= 2 * cfg.min_seg else []
+    starts = [0, *(int(idx[b]) for b in breaks)]
+    last, total, count, k = np.nan, 0.0, 0, 0
+    for t in range(n):
+        if k + 1 < len(starts) and starts[k + 1] <= t:
+            k, total, count = k + 1, 0.0, 0
+        if np.isfinite(seen[t]):
+            last, total, count = seen[t], total + seen[t], count + 1
+        out[t] = total / count if count else last               # nothing measured since the shift
+    return out
 
 
 # ---------------------------------------------------------------------------

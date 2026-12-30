@@ -16,7 +16,7 @@ cd benchmarks/stage1c_matrix
 maturin build --release -m ../../pybindings/Cargo.toml -o /tmp/wheels
 pip install --force-reinstall --no-deps /tmp/wheels/*.whl
 
-python validate.py                                                    # ~3 min, 13 × PASS
+python validate.py                                                    # ~3 min, 16 × PASS
 python run_benchmark.py ../stage1/data/ibm_fez.csv --out results/ibm_fez
 python run_benchmark.py ../stage1/data/ibm_fez.csv --thin 0.4 --out results/ibm_fez_thin
 ```
@@ -25,6 +25,7 @@ python run_benchmark.py ../stage1/data/ibm_fez.csv --thin 0.4 --out results/ibm_
 |---|---|
 | `report.md` | answer in words, matrix, regimes, practical figures |
 | `matrix.csv`, `matrix.png` | the benchmark matrix |
+| `ledger.csv` | loss per day, task and strategy, and the gain against the snapshot (negative: history did harm that day) |
 | `details.csv` | success rates, attempts, churn per strategy |
 | `run.json` | settings, versions, hashes of input, code and result |
 
@@ -40,6 +41,11 @@ Same input and same versions give identical files.
 | `ewma` | exponentially weighted mean, factor chosen from past errors |
 | `change_point` | mean since the last level shift (detector of noether-core) |
 | `noether` | as `change_point`, plus uncertainty flags |
+
+The **oracle** is not a strategy but a bound: it knows every level shift on the day it
+happens (from the complete series) and averages from there, as `change_point` would with
+a perfect detector. It bounds what a better *detector* can gain, not what a different
+kind of forecast can.
 
 A `noether` estimate is flagged if the last 3 values disagree with the current
 level by more than 3 standard errors (a shift not yet confirmed; then their mean
@@ -85,6 +91,8 @@ least 20 % of the qubits do. One year often has too few such days for a verdict;
   ruled out for all of them.
 - **Regime detection helps** with a task if `noether` is better than *every*
   simple average. **It does not** if a gain above 5 % is ruled out against any.
+- **A better shift detector can pay off** if the oracle is better than *every* simple
+  average. **It is not worth building** if a gain above 5 % is ruled out against any.
 - Only the rows over all days count. Regimes are descriptive.
 
 **Intervals:** jackknife over blocks of 4 weeks. Qubits are never counted as
@@ -92,9 +100,9 @@ independent. The intervals are widened for long memory (H = 0.7) between the
 blocks; without this, 7 % instead of 1 % of the comparisons of equally good
 strategies were called different at 99 % confidence.
 
-**Repeated values** are dropped: a value identical to the previous one is an old
-calibration reported again, and the snapshot would "predict" it perfectly
-(`--keep-repeats` switches this off).
+**Repeated values** are dropped: an old measurement that is reported again would be
+"predicted" perfectly by the snapshot. They are recognised by `measured_at`, or in files
+without it by a value identical to the previous one (`--keep-repeats` switches this off).
 
 ## Validation (`validate.py`, 6 devices each, 50 qubits, 365 days)
 
@@ -120,6 +128,10 @@ average beats `noether`. The detector needs about 10 days to confirm a shift and
 averages over the wrong level until then. Regime detection pays off for rare,
 large shifts under strong noise. Which case real devices are is what the hardware
 data must show.
+
+**What a perfect detector would gain** (oracle against `ewma`, median): with frequent
+shifts 13 % in qubit selection, 24 % if pinned, 7 % in the success rate; without shifts
+nothing. The report shows this bound for the device, and the gain per quarter.
 
 ## Limits
 
