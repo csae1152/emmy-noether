@@ -3,7 +3,8 @@
 
 Reads the same CSV as Stage 1 (output of ../stage1/fetch_ibm_history.py) and,
 for every qubit and quantity, runs a rolling-origin backtest of five
-forecasters (see forecast_lib.py) for horizons of 1, 3 and 7 days.
+forecasters (see forecast_lib.py) for horizons of 1, 3 and 7 new measurements
+(days, if every day brings one; repeated reports of an old value do not count).
 
 Two kinds of results:
 
@@ -31,14 +32,14 @@ from scipy.stats import spearmanr, wilcoxon
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "stage1"))
 from forecast_lib import MODELS, backtest_series, series_metrics  # noqa: E402
-from stage1_lib import daily_series, transform  # noqa: E402
+from stage1_lib import measurement_series, transform  # noqa: E402
 
 HIGHER_IS_BETTER = {"t1", "t2"}
 
 
 def run_one(task):
     (backend, qubit, param), g, args = task
-    s = daily_series(g, max_gap_days=args.max_gap)
+    s = measurement_series(g)
     if s is None or len(s) < args.min_train + 30:
         return None
     x = transform(s.values, param)
@@ -96,10 +97,10 @@ def wilcoxon_p(ratio: np.ndarray) -> float:
 
 def write_summary(res: pd.DataFrame, rank: pd.DataFrame, args, path: str) -> None:
     L = ["# Stage 1b – Forecast backtest", "",
-         f"Data set: `{args.csv}` · series: {len(res)} · training minimum {args.min_train} days · "
-         f"horizons {', '.join(map(str, args.horizons))} days", ""]
+         f"Data set: `{args.csv}` · series: {len(res)} · training minimum {args.min_train} measurements · "
+         f"horizons {', '.join(map(str, args.horizons))} new measurements", ""]
     for h in args.horizons:
-        L += [f"## Accuracy, horizon {h} day{'s' if h > 1 else ''}", "",
+        L += [f"## Accuracy, horizon {h} measurement{'s' if h > 1 else ''}", "",
               "Median skill vs. snapshot (1 − MAE/MAE_snapshot; > 0 = history helps), "
               "share of series where the model beats the snapshot, and one-sided Wilcoxon p across series.", "",
               "| Quantity | Series | " + " | ".join(m for m in MODELS if m != "snapshot")
@@ -183,11 +184,10 @@ def main() -> None:
     ap.add_argument("csv")
     ap.add_argument("--out", default="results")
     ap.add_argument("--horizons", type=int, nargs="+", default=[1, 3, 7])
-    ap.add_argument("--min-train", type=int, default=120, help="days of history before the first forecast")
+    ap.add_argument("--min-train", type=int, default=120, help="measurements before the first forecast")
     ap.add_argument("--refit-every", type=int, default=30, help="re-estimate alpha every n origins")
     ap.add_argument("--shift-every", type=int, default=1, help="re-run level-shift detection every n origins")
     ap.add_argument("--min-seg", type=int, default=10, help="min. segment length for level shifts (detection delay)")
-    ap.add_argument("--max-gap", type=int, default=3, help="max. interpolated gap in days")
     ap.add_argument("--procs", type=int, default=os.cpu_count())
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)

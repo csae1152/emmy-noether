@@ -101,8 +101,11 @@ pub struct SeriesAudit {
     pub bins: usize,
     pub measured: usize,
     pub longest_gap: usize,
-    /// Bins of the piece used for the analysis, and how many are interpolated.
+    /// Bins of the piece used for the analysis, how many of them have a new
+    /// measurement, and how many are interpolated.
     pub used: usize,
+    #[serde(default)]
+    pub fresh: usize,
     pub interpolated: usize,
     /// Measured bins outside of that piece.
     pub discarded: usize,
@@ -264,6 +267,7 @@ fn audit_series(
         measured: filled.len(),
         longest_gap,
         used: 0,
+        fresh: 0,
         interpolated: 0,
         discarded: 0,
         clipped: 0,
@@ -277,6 +281,7 @@ fn audit_series(
         let end = start + x.values.len() as i64;
         let inside = filled.range(start..end).count();
         a.used = x.values.len();
+        a.fresh = x.fresh.len();
         a.interpolated = a.used - inside;
         a.discarded = filled.len() - inside;
         a.clipped = x.values.iter().zip(&x.tv).filter(|(v, t)| (x.transform.apply(**v) - **t).abs() > 1e-9).count();
@@ -289,7 +294,8 @@ fn audit_series(
             }
         }
         a.shifts = x.breaks.len();
-        let strict = detect(&x.tv, profile, s.penalty_factor * STRICT);
+        let new: Vec<f64> = x.fresh.iter().map(|i| x.tv[*i]).collect();
+        let strict: Vec<usize> = detect(&new, profile, s.penalty_factor * STRICT).into_iter().map(|b| x.fresh[b]).collect();
         let near = (profile.min_segment_bins / 4).max(2) as i64;
         a.stable_shifts = x.breaks.iter().filter(|b| strict.iter().any(|c| (**b as i64 - *c as i64).abs() <= near)).count();
         if a.used >= r.fail_below_bins && x.values.iter().all(|v| *v == x.values[0]) {
@@ -297,9 +303,9 @@ fn audit_series(
         }
     }
     let share = |n: usize, of: usize| if of == 0 { 0.0 } else { n as f64 / of as f64 };
-    if a.used < r.fail_below_bins {
+    if a.used < r.fail_below_bins || (a.fresh < r.fail_below_bins && !f.contains(&Finding::Constant)) {
         f.push(Finding::TooShort);
-    } else if a.used < r.warn_below_bins {
+    } else if a.fresh < r.warn_below_bins && !f.contains(&Finding::Constant) {
         f.push(Finding::ShortForPersistence);
     }
     let filled_in = share(a.interpolated, a.used);
@@ -330,7 +336,7 @@ fn audit_series(
 }
 
 fn power_check(spec: &ParamSpec, series: &[&SeriesResult], profile: &Profile, s: &Settings) -> Option<PowerCheck> {
-    let mut lengths: Vec<usize> = series.iter().map(|x| x.values.len()).collect();
+    let mut lengths: Vec<usize> = series.iter().map(|x| x.fresh.len()).collect();
     lengths.sort_unstable();
     let bins = *lengths.get(lengths.len() / 2)?;
     let alphas: Vec<f64> = series.iter().filter_map(|x| x.alpha_corr).collect();
@@ -367,7 +373,7 @@ fn power_check(spec: &ParamSpec, series: &[&SeriesResult], profile: &Profile, s:
     }
     let sds: Vec<f64> = series
         .iter()
-        .map(|x| mad_sigma(&x.tv.iter().zip(&x.seg_means).map(|(v, m)| v - m).collect::<Vec<_>>()))
+        .map(|x| mad_sigma(&x.fresh.iter().map(|i| x.tv[*i] - x.seg_means[*i]).collect::<Vec<_>>()))
         .collect();
     let sd = median(&sds);
     out.min_change = out.min_step_sd.map(|d| {
@@ -542,7 +548,7 @@ mod tests {
         assert_eq!((f(3).bins, f(3).measured, f(3).used), (200, 180, 140));
         assert_eq!((f(4).findings.as_slice(), f(4).longest_repeat), ([Repeats].as_slice(), 8));
         assert_eq!((f(5).verdict, f(5).findings.as_slice()), (Verdict::Fail, [Constant].as_slice()));
-        assert_eq!((f(6).verdict, f(6).findings.as_slice()), (Verdict::Fail, [MostlyInterpolated].as_slice()));
+        assert_eq!((f(6).verdict, f(6).findings.as_slice()), (Verdict::Fail, [MostlyInterpolated, ShortForPersistence].as_slice()));
         assert_eq!(f(7).findings, [ImplausibleUnit]);
         assert_eq!(a.verdict, Verdict::Warn);
     }

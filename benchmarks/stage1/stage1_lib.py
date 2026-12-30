@@ -20,35 +20,30 @@ LOG_PARAMS = {"t1", "t2", "readout_error", "sx_error"}
 # Preprocessing
 # ---------------------------------------------------------------------------
 
-def daily_series(df: pd.DataFrame, max_gap_days: int = 3) -> pd.Series | None:
-    """Turns (calibrated_at, value) into an equidistant daily series.
+def measurement_series(df: pd.DataFrame) -> pd.Series | None:
+    """The new measurements of one quantity of one qubit, in their order,
+    indexed by the day of the measurement.
 
-    - several calibrations per day -> the last one counts
-    - gaps <= max_gap_days are linearly interpolated
-    - larger gaps split the series; the longest contiguous piece wins
+    A backend reports a value again and again until it is measured anew. Such
+    copies are not measurements: independent noise that is renewed on every
+    second day would show "long memory" in nearly every series if they were
+    counted, and likewise if the days in between were interpolated (experiment
+    e7 in validate_extended.py). So:
+
+    - every measurement enters once, at the time it was made (`measured_at`);
+      files without this column: values equal to the previous one are dropped
+    - several measurements per day -> the last one counts
+    - gaps stay gaps; the analysis runs over the sequence of measurements
     """
-    s = (
-        df.assign(day=pd.to_datetime(df["calibrated_at"], utc=True, format="ISO8601").dt.floor("D"))
-        .sort_values("day")
-        .groupby("day")["value"]
-        .last()
-    )
+    own_time = "measured_at" in df.columns and df["measured_at"].notna().all()
+    stamp = pd.to_datetime(df["measured_at" if own_time else "calibrated_at"], utc=True, format="ISO8601")
+    s = pd.Series(df["value"].to_numpy(float), index=pd.DatetimeIndex(stamp)).dropna().sort_index(kind="stable")
+    s = s[~s.index.duplicated(keep="last")]
+    if not own_time:
+        s = s[s.ne(s.shift())]
     if s.empty:
         return None
-    s = s.asfreq("D")
-    missing = s.isna()
-    # length of each NaN run
-    run_id = (missing != missing.shift()).cumsum()
-    run_len = missing.groupby(run_id).transform("sum")
-    big_gap = missing & (run_len > max_gap_days)
-    s = s.interpolate(limit=max_gap_days, limit_area="inside")
-    # split at large gaps, keep the longest piece
-    segment = big_gap.cumsum()
-    pieces = [p.dropna() for _, p in s[~big_gap].groupby(segment[~big_gap])]
-    pieces = [p for p in pieces if len(p) > 0]
-    if not pieces:
-        return None
-    return max(pieces, key=len)
+    return s.groupby(s.index.floor("D")).last()
 
 
 def transform(values: np.ndarray, param: str) -> np.ndarray | None:

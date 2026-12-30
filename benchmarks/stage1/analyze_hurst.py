@@ -11,6 +11,9 @@ Two hypotheses, each tested against an explicit null hypothesis:
       the estimator alone would fluctuate at constant H.
       H0: constant H -> synthetic series of the same length.
 
+Only new measurements count: a snapshot repeats old values until a quantity is
+measured again, and such copies would look like long memory.
+
 Multiple tests across all qubits are corrected with Benjamini-Hochberg
 (q = 0.05). Each series is analysed twice: raw and after removing level
 shifts (recalibration/maintenance can otherwise create artificial
@@ -33,9 +36,9 @@ import emmy_noether as en
 from stage1_lib import (
     alpha,
     benjamini_hochberg,
-    daily_series,
     dfa_range,
     local_h,
+    measurement_series,
     remove_level_shifts,
     shuffle_test,
     time_variation_test,
@@ -46,9 +49,12 @@ from stage1_lib import (
 def analyze(df: pd.DataFrame, args) -> tuple[pd.DataFrame, dict]:
     rng = np.random.default_rng(args.seed)
     rows, keep = [], {}
+    share: dict[str, list[float]] = {}
     groups = df.groupby(["backend", "qubit", "param"])
     for i, ((backend, qubit, param), g) in enumerate(groups):
-        s = daily_series(g, max_gap_days=args.max_gap)
+        s = measurement_series(g)
+        days = pd.to_datetime(g["calibrated_at"], utc=True, format="ISO8601").dt.floor("D").nunique()
+        share.setdefault(param, []).append(0.0 if s is None else min(1.0, len(s) / days))
         if s is None or len(s) < args.min_len:
             continue
         x = transform(s.values, param)
@@ -74,6 +80,8 @@ def analyze(df: pd.DataFrame, args) -> tuple[pd.DataFrame, dict]:
         if (i + 1) % 50 == 0:
             print(f"  {i + 1} series analysed ...", flush=True)
     res = pd.DataFrame(rows)
+    res.attrs["new_share"] = {p: float(np.median(v)) for p, v in share.items()}
+    res.attrs["n_all"] = {p: len(v) for p, v in share.items()}
     for col in ("p_memory_raw", "p_memory_ls", "p_timevar"):
         res[col.replace("p_", "sig_")] = False
         for _, idx in res.groupby("param").groups.items():
@@ -91,11 +99,15 @@ def white_noise_reference(n: int, reps: int = 300) -> tuple[float, float]:
 def write_summary(res: pd.DataFrame, path: str, args) -> None:
     lines = ["# Stage 1 – Result of the Hurst analysis", ""]
     lines += [f"Data set: `{args.csv}` · series analysed: {len(res)} · "
-              f"minimum length {args.min_len} days · significance: Benjamini-Hochberg q = 0.05", ""]
+              f"minimum length {args.min_len} new measurements · significance: Benjamini-Hochberg q = 0.05", ""]
     n_typ = int(res["n"].median()) if len(res) else 0
     wn_mean, wn_q95 = white_noise_reference(n_typ) if n_typ else (np.nan, np.nan)
     lines += [f"White-noise reference at n = {n_typ}: alpha ≈ {wn_mean:.2f} (95 % quantile {wn_q95:.2f})", ""]
-    lines += ["| Quantity | Series | alpha raw (median) | alpha without shifts (median) | "
+    lines += ["Only new measurements are analysed; repeated reports of an old value are left out.", "",
+              "| Quantity | Series in the file | New measurements (median share of days) | Long enough |", "|---|---|---|---|"]
+    for p, n in res.attrs["n_all"].items():
+        lines.append(f"| {p} | {n} | {100 * res.attrs['new_share'][p]:.0f} % | {(res['param'] == p).sum()} |")
+    lines += ["", "| Quantity | Series | alpha raw (median) | alpha without shifts (median) | "
               "memory significant (without shifts) | H(t) time-varying significant |",
               "|---|---|---|---|---|---|"]
     for param, g in res.groupby("param"):
@@ -159,7 +171,7 @@ def plots(res: pd.DataFrame, keep: dict, outdir: str, args) -> None:
                 n, F = zip(*curve)
                 ax.loglog(n, F, "o-", ms=3, label=f"q{r['qubit']} α={r['alpha_ls']:.2f}")
         ax.set_title(f"{param}: F(n)")
-        ax.set_xlabel("window n [days]")
+        ax.set_xlabel("window n [measurements]")
         ax.legend(fontsize=7)
     fig.tight_layout()
     fig.savefig(os.path.join(outdir, "fluctuation_curves.png"), dpi=130)
@@ -182,7 +194,7 @@ def plots(res: pd.DataFrame, keep: dict, outdir: str, args) -> None:
             row[1].set_ylim(0, 1.3)
             for a in row:
                 a.tick_params(axis="x", labelrotation=30, labelsize=8)
-            row[1].set_title(f"local H(t), window {args.window} d · p = {r['p_timevar']:.3f}", fontsize=9)
+            row[1].set_title(f"local H(t), window {args.window} values · p = {r['p_timevar']:.3f}", fontsize=9)
         fig.tight_layout()
         fig.savefig(os.path.join(outdir, "local_hurst_examples.png"), dpi=130)
         plt.close(fig)
@@ -192,10 +204,9 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("csv")
     ap.add_argument("--out", default="results")
-    ap.add_argument("--min-len", type=int, default=120, help="minimum length of the daily series")
-    ap.add_argument("--max-gap", type=int, default=3, help="max. interpolated gap in days")
+    ap.add_argument("--min-len", type=int, default=120, help="minimum number of new measurements")
     ap.add_argument("--min-seg", type=int, default=20, help="min. segment length for level-shift detection")
-    ap.add_argument("--window", type=int, default=120, help="window for local H(t) [days]")
+    ap.add_argument("--window", type=int, default=120, help="window for local H(t) [measurements]")
     ap.add_argument("--step", type=int, default=30)
     ap.add_argument("--n-surr", type=int, default=200, help="shuffle surrogates per series")
     ap.add_argument("--n-surr-tv", type=int, default=100, help="constant-H surrogates per series")

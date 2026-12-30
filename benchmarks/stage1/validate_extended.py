@@ -15,6 +15,8 @@ questions a referee would ask before trusting a result on hardware data:
   e5  sensitivity of test B to the sliding-window length
   e6  cross-check of the Rust DFA against an independent numpy DFA, and of the
       spectral-synthesis generator against exact fGn
+  e7  values that are not measured every day: repeated reports of the old value,
+      interpolation, or only the new measurements
 
     python validate_extended.py --out ../../paper/figures/extended            # all
     python validate_extended.py --out results/ext --only e1,e3 --quick         # smoke test
@@ -152,6 +154,27 @@ def job_e4(args):
 # e6: deterministic cross-checks (small, run in the main process)
 # ---------------------------------------------------------------------------
 
+def job_e7(args):
+    """A quantity that is measured anew on a share p of 365 days."""
+    h, p, mode, rep, m_surr = args
+    n = 365
+    seed = 700_000 + rep
+    rng = np.random.default_rng([seed, int(100 * h), int(100 * p)])
+    x = spectral(n, h, seed)
+    new = rng.random(n) < p
+    new[0] = True
+    idx = np.nonzero(new)[0]
+    if mode == "copies":
+        y = x[idx][np.cumsum(new) - 1]
+    elif mode == "interpolated":
+        y = np.interp(np.arange(n), idx, x[idx])
+    else:
+        y = x[idx]
+    y, breaks = remove_level_shifts(y)
+    a, pv = shuffle_test(y, m_surr, rng)
+    return dict(H=h, p=p, mode=mode, rep=rep, alpha=a, reject=pv <= 0.05, n=len(y), n_shifts=len(breaks))
+
+
 def dfa_numpy(x: np.ndarray, lo: int, hi: int) -> float:
     """Independent DFA-1 using the same window grid as hurst.rs."""
     y = np.cumsum(x - x.mean())
@@ -219,7 +242,7 @@ def run(pool, fn, jobs, name, out):
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", default="results/extended")
-    ap.add_argument("--only", default="e1,e2,e3,e4,e5,e6")
+    ap.add_argument("--only", default="e1,e2,e3,e4,e5,e6,e7")
     ap.add_argument("--quick", action="store_true", help="few replicates, for a smoke test")
     ap.add_argument("--procs", type=int, default=os.cpu_count())
     args = ap.parse_args()
@@ -254,6 +277,11 @@ def main() -> None:
             jobs = [(s, 730, r, MB, w, w // 4) for s in ("const_0.7", "step_0.3") for w in (60, 90, 120, 180)
                     for r in range(RB)]
             run(pool, job_e2, jobs, "e5_window", args.out)
+        if "e7" in which:
+            jobs = [(h, p, m, r, MA) for h in (0.5, 0.7) for p in (1.0, 0.9, 0.7, 0.5, 0.3)
+                    for m in ("copies", "interpolated", "new") for r in range(R)]
+            df = run(pool, job_e7, jobs, "e7_not_measured_daily", args.out)
+            print(df.groupby(["H", "mode", "p"])[["alpha", "reject", "n_shifts", "n"]].mean().round(3).to_string())
     if "e6" in which:
         summary.update(e6(args.out, 20 if args.quick else 200))
     json.dump(summary, open(summary_path, "w"), indent=2)

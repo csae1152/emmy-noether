@@ -26,8 +26,9 @@ Output: `summary.md` (tables + decision rule), `per_series.csv`,
 
 ## Method
 
-Rolling-origin backtest: from day 120 on, every model forecasts the value
-1, 3 and 7 days ahead using **only data up to that day**. Level shifts are
+Rolling-origin backtest: from the 120th measurement on, every model forecasts the value
+1, 3 and 7 measurements ahead using **only data up to that point**. Repeated reports of an
+old value are not measurements and are left out (see `../stage1/README.md`). Level shifts are
 re-detected every day, the DFA exponent every 30 days, the EWMA factor from
 past errors. A test in `validate_forecast.py` replaces the future of a series
 and checks that no earlier forecast changes.

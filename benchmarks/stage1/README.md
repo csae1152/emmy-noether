@@ -52,7 +52,7 @@ python analyze_hurst.py data/ibm_fez.csv --n-surr 1000 --n-surr-tv 500 --out res
 
 | Step | What | Why |
 |---|---|---|
-| Daily series | last calibration per day, gaps ≤ 3 d interpolated, otherwise longest piece | DFA needs equidistant data |
+| New measurements | each measurement once, at its own time (`measured_at`); last one per day; nothing filled or interpolated | a backend repeats old values until it measures again; copies and interpolation look like long memory |
 | log transform | T1, T2, error rates | fluctuations are multiplicative |
 | Level shifts | binary segmentation, threshold 8·σ²·log n (σ = MAD) | maintenance/thermal cycles otherwise create spurious persistence |
 | Test A: memory | DFA-α vs. 200 shuffle surrogates | H0: no correlation |
@@ -69,12 +69,16 @@ Self-test with `make_demo_data.py` (24 qubits, 400 days) – the built-in ground
 |---|---|---|---|---|
 | readout_error | white (control) | 0.53 | 0 % | 0 % |
 | t1 | H = 0.75 + 2 shifts | 0.73 | 100 % | 0 % |
-| t2 | H = 0.70 + gaps | 0.68 | 92 % | 0 % |
+| t2 | H = 0.70 + gaps | 0.69 | 92 % | 0 % |
 | sx_error | H: 0.55 → 0.90 | 0.74 | 100 % | 71 % |
 
 Size and power of both tests, the effect of level shifts, measurement noise,
 penalty factor and window length are in `validate_extended.py` and Section 6
 of the preprint (`paper/`).
+
+**Repeated values** (`validate_extended.py --only e7`): independent noise that is renewed on
+half of the days is called long memory in 100 % of series if the copies are kept, in 100 %
+if the days in between are interpolated, and in 5 % if only new measurements are used.
 
 ## Limitations
 

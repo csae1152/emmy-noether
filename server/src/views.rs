@@ -982,17 +982,16 @@ fn verdict_key(v: Verdict) -> &'static str {
     }
 }
 
-fn finding_text(f: Finding, r: &audit::Rules, step_s: i64) -> (&'static str, String) {
+fn finding_text(f: Finding, r: &audit::Rules) -> (&'static str, String) {
     let pc = |v: f64| format!("{:.0} %", 100.0 * v);
-    let len = |n: usize| duration(n, step_s);
     match f {
-        Finding::TooShort => ("Too short", format!("Less than {} usable: no shift can be detected.", len(r.fail_below_bins))),
+        Finding::TooShort => ("Too short", format!("Less than {} new measurements: no shift can be detected.", r.fail_below_bins)),
         Finding::Constant => ("Constant", "The value never changes, so it is probably not measured.".into()),
         Finding::MostlyInterpolated => ("Mostly gaps", format!("More than {} of the bins are interpolated.", pc(r.fail_interpolated))),
         Finding::ShortForPersistence => {
-            ("Short for persistence", format!("Shifts can be detected, but less than {} do not tell drift from noise.", len(r.warn_below_bins)))
+            ("Short for persistence", format!("Shifts can be detected, but less than {} new measurements do not tell drift from noise.", r.warn_below_bins))
         }
-        Finding::Interpolated => ("Many gaps", format!("More than {} of the bins are interpolated, which makes a series look smoother than it is.", pc(r.warn_interpolated))),
+        Finding::Interpolated => ("Many gaps", format!("More than {} of the bins are interpolated, which are left out of the statistics.", pc(r.warn_interpolated))),
         Finding::Discarded => {
             ("Interrupted", format!("Longer gaps split the series; more than {} of its values lie outside the piece used.", pc(r.warn_discarded)))
         }
@@ -1047,7 +1046,7 @@ fn audit_view(a: &Audit, info: &HashMap<String, db::ParamInfo>, links: Option<Li
     let findings = kinds
         .into_iter()
         .map(|f| {
-            let (title, text) = finding_text(f, &a.rules, a.step_s);
+            let (title, text) = finding_text(f, &a.rules);
             let hit: Vec<String> = a
                 .series
                 .iter()
@@ -1092,7 +1091,7 @@ fn audit_view(a: &Audit, info: &HashMap<String, db::ParamInfo>, links: Option<Li
                             Verdict::Fail => "✕",
                         },
                         used: s.used,
-                        title: s.findings.iter().map(|f| finding_text(*f, &a.rules, a.step_s).0).collect::<Vec<_>>().join(", "),
+                        title: s.findings.iter().map(|f| finding_text(*f, &a.rules).0).collect::<Vec<_>>().join(", "),
                     },
                 })
                 .collect(),
@@ -1148,7 +1147,7 @@ fn audit_view(a: &Audit, info: &HashMap<String, db::ParamInfo>, links: Option<Li
     let mut rules: Vec<String> = all
         .iter()
         .map(|f| {
-            let (title, text) = finding_text(*f, &a.rules, a.step_s);
+            let (title, text) = finding_text(*f, &a.rules);
             format!("{} ({}): {text}", title, verdict_key(f.verdict()))
         })
         .collect();

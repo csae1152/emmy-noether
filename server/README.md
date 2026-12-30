@@ -262,12 +262,16 @@ Input columns: `backend, calibrated_at, qubit, param, value`
 
 With the `superconducting` profile the preprocessing is the one of the
 Stage 1 analysis and gives identical results (checked on the demo data set:
-same daily series and same change points in all 96 series):
+same change points and exponents in all 96 series, also if half of the values
+are repetitions):
 
 - binned series: last calibration per bin (1 day / 6 h), gaps up to the
   profile's `max_gap` interpolated, longer gaps split the series (the longest
   piece is kept)
 - transform per quantity (log / logit / none), clipping at median ± 6 robust sd
+- shifts, exponent and status use new measurements only: interpolated bins and
+  repetitions of the previous value are left out, because they would look like
+  long memory (`benchmarks/stage1/README.md`)
 - level shifts: binary segmentation with the profile's minimum segment,
   penalty 8 · σ² · ln n with σ the robust spread of the series
   (`emmy_noether_core::level_shift`). Profiles with `refine_shifts = true`
@@ -279,7 +283,7 @@ same daily series and same change points in all 96 series):
   than chance explains – at least 3, at least 10 % of the qubits, and above
   the 99.9 % quantile of the Poisson count expected from the other qubits'
   shift rate; otherwise **local**
-- status per series: *insufficient data* (< 120 points), *recent shift*
+- status per series: *insufficient data* (< 120 new measurements), *recent shift*
   (shift within `recent_window`), *drifting* (DFA α ≥ 1 after shift removal),
   *persistent* (α > 0.65), *noise only* (otherwise)
 

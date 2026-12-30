@@ -121,7 +121,7 @@ changes to it.
 Our contributions are:
 \begin{enumerate}
   \item A reproducible pipeline that converts raw calibration histories into
-        equidistant series, removes level shifts, and estimates global and
+        series of new measurements, removes level shifts, and estimates global and
         local scaling exponents by detrended fluctuation analysis (DFA).
   \item Two hypothesis tests with explicit null models: shuffle surrogates
         for long memory, and constant-$H$ synthetic surrogates for
@@ -298,9 +298,11 @@ interface, via the method \texttt{IBMBackend.properties} with a
 \texttt{datetime} argument. For each day in the observation window we
 retrieve the most recent snapshot and record, per qubit, $T_1$, $T_2$, the
 readout error and the error of the single-qubit $\sqrt{X}$ gate, together
-with the time stamp of the calibration that produced each value. Duplicate
-snapshots (days without recalibration) are discarded, so that a value enters
-the series only once.
+with the time stamp of the snapshot and the time at which the value itself was
+measured. The two can be weeks apart: a snapshot repeats the last value of a
+quantity until it is measured again. We count every measurement once and
+discard the repetitions; Section~\ref{sec:val-repeats} shows that the analysis
+would otherwise find long memory in data that have none.
 
 \paragraph{What the numbers are.}
 The reported $T_1$ is obtained from an inversion-recovery fit, and $T_2$ from
@@ -334,7 +336,8 @@ Backend & Processor & Qubits & Window & Snapshots & Missing days \\
 To keep the retrieval auditable, the script first runs a three-day test that
 checks authentication and the format of the returned properties, then
 retrieves the full window. The raw records are stored as a flat table with
-one row per (backend, calibration time, qubit, quantity, value) and archived
+one row per (backend, snapshot time, qubit, quantity, value, measurement time)
+and archived
 unchanged (Section~\ref{sec:code}); every subsequent step starts from this
 table.
 
@@ -346,10 +349,13 @@ table.
 \subsection{Preprocessing}
 \label{sec:preproc}
 \begin{enumerate}
-  \item \emph{Equidistant series.} Multiple calibrations per day are reduced
-        to the last one. Gaps of up to 3 days are linearly interpolated;
-        at longer gaps the series is split and the longest contiguous segment
-        is retained. Series shorter than 120 days are excluded.
+  \item \emph{New measurements only.} Every measurement enters the series
+        once, at the time it was made; repeated reports of an old value are
+        dropped. Several measurements per day are reduced to the last one.
+        Days without a new measurement are neither filled nor interpolated:
+        the analysis runs over the sequence of measurements, and $N$ is their
+        number. Series with fewer than 120 measurements are excluded; their
+        number is reported.
   \item \emph{Transformation.} All four quantities are positive and
         fluctuate multiplicatively; we analyse their logarithms. Outliers
         beyond the median $\pm 6$ robust standard deviations (MAD-based) are
@@ -358,7 +364,7 @@ table.
         cycles cause abrupt shifts in the mean, which inflate $\alpha$ and
         would be mistaken for persistence. We detect them by binary
         segmentation on the mean \cite{Truong2020} with minimum segment length
-        20 days and penalty $8\,\hat\sigma^2\log N$, where $\hat\sigma$ is the
+        20 measurements and penalty $8\,\hat\sigma^2\log N$, where $\hat\sigma$ is the
         MAD-based standard deviation of the whole series, and subtract the
         segment means. Estimating $\hat\sigma$ from first differences, as is
         common, gives a far smaller value for persistent series and leads to
@@ -541,7 +547,7 @@ $0.65$, which motivated the MAD-based penalty.
 \midrule
 control & white, $H=0.5$ & 0.53 & 0.53 & 0\,\% & 0\,\% \\
 A & $H=0.75$ + 2 shifts & 0.90 & 0.73 & 100\,\% & 0\,\% \\
-B & $H=0.70$ + gaps & 0.68 & 0.68 & 92\,\% & 0\,\% \\
+B & $H=0.70$ + gaps & 0.69 & 0.69 & 92\,\% & 0\,\% \\
 C & $H$: $0.55\to0.90$ & 0.74 & 0.74 & 100\,\% & 71\,\% \\
 \bottomrule
 \end{tabular}
@@ -758,6 +764,44 @@ variance.}
 \label{fig:noise}
 \end{figure}
 
+\subsection{Quantities that are not measured every day}
+\label{sec:val-repeats}
+If a quantity is measured anew on only a share $p$ of the days, a daily record
+contains copies of old values. We simulated this with $365$ days, independent
+noise ($H=0.5$) and persistent noise ($H=0.7$), and compared three treatments:
+keeping the copies, interpolating between the measurements, and using only the
+sequence of new measurements (Table~\ref{tab:repeats}).
+
+Keeping the copies is fatal: at $p=0.7$, test A finds long memory in $81\,\%$ of
+series of independent noise, and at $p=0.5$ in practically all. Interpolation is
+no better, because it also makes neighbouring days alike. If only the new
+measurements are used, the test keeps its size within $2.5$ percentage points for
+every $p$. The price is power: the series are shorter, and $\ahat$ is slightly
+attenuated because successive measurements lie further apart. This step was added
+to the pipeline before any hardware data were retrieved.
+
+\begin{table}[ht]
+\centering
+\caption{Rejection rate of test A at the nominal $5\,\%$ level (and mean $\ahat$)
+if a quantity is measured on a share $p$ of 365 days; 500 replicates, $M_A=500$,
+after removal of level shifts. $\bar N$: mean number of new measurements.}
+\label{tab:repeats}
+\small
+\begin{tabular}{c c ccc c}
+\toprule
+ & & \multicolumn{3}{c}{$H=0.5$} & $H=0.7$ \\
+\cmidrule(lr){3-5}\cmidrule(lr){6-6}
+$p$ & $\bar N$ & copies & interpolated & new only & new only \\
+\midrule
+1.0 & 365 & 5.2\,\% (0.54) & 5.2\,\% (0.54) & 5.2\,\% (0.54) & 94.4\,\% (0.71) \\
+0.9 & 329 & 20.8\,\% (0.57) & 22.8\,\% (0.58) & 6.2\,\% (0.53) & 90.8\,\% (0.70) \\
+0.7 & 256 & 81.2\,\% (0.66) & 84.0\,\% (0.67) & 7.4\,\% (0.54) & 76.4\,\% (0.69) \\
+0.5 & 183 & 99.8\,\% (0.78) & 99.8\,\% (0.80) & 5.2\,\% (0.55) & 57.2\,\% (0.68) \\
+0.3 & 111 & 100.0\,\% (0.94) & 100.0\,\% (0.99) & 5.0\,\% (0.56) & 28.2\,\% (0.67) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
 \subsection{Implementation cross-check}
 The estimator used throughout is the Rust implementation in
 \texttt{emmy-noether-core}, called from Python. We re-implemented DFA
@@ -774,7 +818,9 @@ persistence ($H\ge0.65$) reliably at one year of data. Test B detects large
 changes of the exponent and nothing smaller. Level-shift correction is
 essential for test B and important for test A, and the penalty is set where
 it neither removes genuine memory nor leaves shifts in place. Measurement
-noise biases all results towards the null.
+noise biases all results towards the null. Repeated reports of old values have the
+opposite effect and must be removed; the power that remains depends on how often a
+quantity is really measured.
 
 % ---------------------------------------------------------------------------
 \section{Results}
@@ -1244,8 +1290,8 @@ bindings with \texttt{maturin develop --release} in \texttt{pybindings}.
   \item Table~\ref{tab:groundtruth}, Fig.~\ref{fig:demo-local}:\\
         \texttt{python make\_demo\_data.py --out data/demo.csv}\\
         \texttt{python analyze\_hurst.py data/demo.csv --out ../../paper/figures/demo}
-  \item Section~\ref{sec:val-A}--\ref{sec:val-noise},
-        Tables~\ref{tab:testA}, \ref{tab:testB}, \ref{tab:gen}, Figs.~\ref{fig:testA}--\ref{fig:noise}
+  \item Section~\ref{sec:val-A}--\ref{sec:val-repeats},
+        Tables~\ref{tab:testA}, \ref{tab:testB}, \ref{tab:repeats}, \ref{tab:gen}, Figs.~\ref{fig:testA}--\ref{fig:noise}
         (about 10 minutes on two cores):\\
         \texttt{python validate\_extended.py --out ../../paper/figures/extended}\\
         \texttt{python plot\_extended.py ../../paper/figures/extended}

@@ -97,6 +97,9 @@ pub struct SeriesResult {
     pub values: Vec<f64>,
     /// Transformed values (log/logit, clipped) used for all statistics.
     pub tv: Vec<f64>,
+    /// Bins with a new measurement: neither interpolated nor a repetition of
+    /// the value before. Shifts, exponent and status are based on these alone.
+    pub fresh: Vec<usize>,
     /// Segment mean of `tv` at each bin.
     pub seg_means: Vec<f64>,
     pub breaks: Vec<usize>,
@@ -221,6 +224,25 @@ pub fn binned_series(points: &[(String, f64)], step_s: i64, max_gap: i64) -> Opt
     Some((start, vals))
 }
 
+/// Bins of a series from `binned_series` with a new measurement. A device
+/// reports a value again and again until it is measured anew; such copies, like
+/// interpolated values, would look like long memory (see
+/// `benchmarks/stage1/stage1_lib.py`).
+fn fresh_bins(points: &[(String, f64)], step_s: i64, start: DateTime<Utc>, values: &[f64]) -> Vec<usize> {
+    let first = start.timestamp().div_euclid(step_s);
+    let measured: HashSet<i64> = points.iter().filter_map(|(ts, _)| Some(parse_time(ts)?.timestamp().div_euclid(step_s) - first)).collect();
+    let mut last = None;
+    (0..values.len())
+        .filter(|i| {
+            let new = measured.contains(&(*i as i64)) && last != Some(values[*i]);
+            if new {
+                last = Some(values[*i]);
+            }
+            new
+        })
+        .collect()
+}
+
 /// Transform and robust clipping at median +- 6 robust sd.
 pub fn transform(values: &[f64], t: Transform) -> Vec<f64> {
     let mut x: Vec<f64> = values.iter().map(|v| t.apply(*v)).collect();
@@ -258,18 +280,31 @@ pub fn analyse_series(
         return None;
     }
     let tv = transform(&values, spec.transform);
+    let fresh = fresh_bins(&pts, profile.step_s, start, &values);
+    let x: Vec<f64> = fresh.iter().map(|i| tv[*i]).collect();
     let seg = if profile.refine_shifts {
-        detect_level_shifts_refined(&tv, profile.min_segment_bins, s.penalty_factor)
+        detect_level_shifts_refined(&x, profile.min_segment_bins, s.penalty_factor)
     } else {
-        detect_level_shifts(&tv, profile.min_segment_bins, s.penalty_factor)
+        detect_level_shifts(&x, profile.min_segment_bins, s.penalty_factor)
     };
-    let resid = seg.residuals(&tv);
+    let resid = seg.residuals(&x);
     let n = tv.len();
     let (alpha_raw, alpha_corr) =
-        if n >= s.min_len_for_alpha { (dfa_alpha(&tv), dfa_alpha(&resid)) } else { (None, None) };
+        if x.len() >= s.min_len_for_alpha { (dfa_alpha(&x), dfa_alpha(&resid)) } else { (None, None) };
+    // back to bins: a level holds until the first measurement of the next one
+    let breaks: Vec<usize> = seg.breaks.iter().map(|b| fresh[*b]).collect();
+    let mut k = 0;
+    let seg_means: Vec<f64> = (0..n)
+        .map(|i| {
+            while k + 1 < fresh.len() && fresh[k + 1] <= i {
+                k += 1;
+            }
+            seg.segment_means[k]
+        })
+        .collect();
     let status = if n < s.min_len_for_alpha {
         Status::InsufficientData
-    } else if crate::signal::recent_shift(&tv, profile, s).is_some() {
+    } else if crate::signal::recent_shift(&x, profile, s).is_some_and(|b| fresh[b] + profile.recent_window_bins >= n) {
         Status::RecentShift
     } else {
         match alpha_corr {
@@ -294,8 +329,9 @@ pub fn analyse_series(
         transform: spec.transform,
         values,
         tv,
-        seg_means: seg.segment_means,
-        breaks: seg.breaks,
+        fresh,
+        seg_means,
+        breaks,
         alpha_raw,
         alpha_corr,
         status,
@@ -459,6 +495,29 @@ mod tests {
             assert_eq!(parse_time(ts).unwrap().to_rfc3339(), "2026-03-05T10:15:00+00:00", "{ts}");
         }
         assert_eq!(parse_time("2026-03-05").unwrap().to_rfc3339(), "2026-03-05T00:00:00+00:00");
+    }
+
+    /// Independent noise renewed on every second day is not persistent, however
+    /// the days in between are reported.
+    #[test]
+    fn repeated_reports_do_not_look_like_memory() {
+        let (p, s) = (sc(), Settings::default());
+        for copies in [true, false] {
+            let (mut persistent, mut shifts) = (0, 0);
+            for seed in 0..20 {
+                let z = emmy_noether_core::generate_colored_noise(400, 0.5, 900 + seed);
+                let sd = (z.iter().map(|v| v * v).sum::<f64>() / 400.0).sqrt();
+                let v = |d: usize| 1e-4 * (0.2 * z[d] / sd).exp();
+                let days: Vec<(i64, f64)> =
+                    (0..400).filter(|d| copies || d % 2 == 0).map(|d| (d as i64, v(d - d % 2))).collect();
+                let r = analyse_series("x", 0, p.spec("t1").unwrap(), &pts(&days), &p, &s).unwrap();
+                assert_eq!(r.fresh.len(), 200);
+                assert_eq!(r.values.len(), r.seg_means.len());
+                persistent += (r.status != Status::White) as usize;
+                shifts += r.breaks.len();
+            }
+            assert!(persistent <= 3 && shifts <= 1, "copies {copies}: {persistent} of 20 not noise, {shifts} shifts");
+        }
     }
 
     #[test]

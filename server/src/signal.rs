@@ -180,13 +180,11 @@ fn state(x: &[f64], p: &Profile, s: &Settings) -> Option<State> {
     Some(State { jump, suspected: None, level: seg.segment_means[n - 1], n_effective: effective(n - start), breaks: seg.breaks, sigma, rho })
 }
 
-/// Start of the current level if the shift to it is recent, confirmed or
-/// suspected. The segmentation shown on the pages finds a shift only when it is
-/// older than that.
+/// Start of the current level, after a confirmed or suspected shift. Finds
+/// shifts that are too recent for the segmentation shown on the pages.
 pub fn recent_shift(x: &[f64], p: &Profile, s: &Settings) -> Option<usize> {
     let st = state(x, p, s)?;
-    let b = st.suspected.or(st.breaks.last().copied())?;
-    (b + p.recent_window_bins >= x.len()).then_some(b)
+    st.suspected.or(st.breaks.last().copied())
 }
 
 impl Series<'_> {
