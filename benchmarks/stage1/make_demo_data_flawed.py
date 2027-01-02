@@ -67,7 +67,7 @@ def main() -> None:
     with args.out.open("w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(["backend", "calibrated_at", "qubit", "param", "value"])
-        w.writerows(["demo_data_problems", t.isoformat(), q, p, repr(float(v))] for t, q, p, v in rows)
+        w.writerows(["Sample with data errors", t.isoformat(), q, p, repr(float(v))] for t, q, p, v in rows)
     print(f"written: {args.out}")
 
 

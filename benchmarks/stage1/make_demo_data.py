@@ -60,7 +60,7 @@ def main() -> None:
                 for param, arr in (("t1", t1), ("t2", t2), ("readout_error", ro), ("sx_error", sx)):
                     if param == "t2" and d in gaps:
                         continue
-                    w.writerow(["demo_backend", stamp, q, param, repr(float(arr[d]))])
+                    w.writerow([f"{args.qubits}-qubit superconducting chip", stamp, q, param, repr(float(arr[d]))])
     print(f"written: {args.out}")
 
 

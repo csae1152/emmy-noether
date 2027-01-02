@@ -311,3 +311,7 @@ table.origin code { overflow-wrap: anywhere; }
 @media (max-width: 860px) { .login-card-head .start-what { display: block; margin-bottom: 10px; } }
 .start-second { margin-top: 10px; }
 @media (max-width: 900px) { .receipt-form { grid-template-columns: minmax(0, 1fr); } .risk-bar { width: 60px; } }
+.topbar-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.to-start { margin-left: auto; flex: none; font-size: 13px; color: var(--ink-2); padding: 5px 10px; border-radius: 8px; border: 1px solid var(--rule); }
+.to-start:hover { color: var(--ink); background: var(--page); text-decoration: none; }
+.to-start + .theme-toggle { margin-left: 0; flex: none; }

@@ -6,7 +6,8 @@ import init, { Site } from './emmy_noether_wasm.js';
 const MAX_MB = 100;
 const gate = document.querySelector('meta[name="en-gate"]')?.content;
 const hasSample = !!document.getElementById('import-sample');
-const ready = init().then(() => new Site(gate, hasSample));
+const hasStart = !!document.querySelector('.to-start');
+const ready = init().then(() => new Site(gate, hasSample, hasStart));
 ready.catch(() => {}); // reported on submit
 let site = null;
 let importPage = document.documentElement.outerHTML;

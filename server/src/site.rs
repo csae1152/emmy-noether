@@ -129,6 +129,9 @@ pub fn page<T: Template + HasNav>(mut t: T, o: &Options) -> Result<String> {
     if o.import {
         nav.import_href = "import.html".into();
     }
+    if o.start {
+        nav.start_href = "index.html".into();
+    }
     if let Some(token) = &o.gate {
         nav.gate(token);
     }

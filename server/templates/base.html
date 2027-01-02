@@ -49,6 +49,7 @@
   <button type="button" class="burger" data-toggle-nav aria-label="Toggle navigation" aria-controls="shell" aria-expanded="true">&#9776;</button>
   <span class="topbar-title">{{ nav.current }}</span>
   {% if !nav.user.is_empty() %}<span class="topbar-user" title="Signed in as {{ nav.user }}">{{ nav.user }}</span>{% endif %}
+  {% if !nav.start_href.is_empty() %}<a class="to-start" href="{{ nav.start_href }}">← Start page</a>{% endif %}
   <button type="button" class="theme-toggle" data-toggle-theme aria-label="Switch light and dark theme">Dark / Light</button>
 </header>
 {% endif %}

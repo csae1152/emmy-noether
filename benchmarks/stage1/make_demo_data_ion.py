@@ -63,7 +63,7 @@ def main() -> None:
                 for param, arr in (("single_qubit_fidelity", f1), ("two_qubit_fidelity", f2),
                                    ("rabi_frequency", rabi), ("qubit_frequency_offset", freq),
                                    ("heating_rate", heat)):
-                    w.writerow(["demo_ion_trap", stamp, q, param, repr(float(arr[i]))])
+                    w.writerow([f"Ion trap with {args.ions} ions", stamp, q, param, repr(float(arr[i]))])
     print(f"written: {args.out}")
 
 

@@ -31,10 +31,11 @@ pub struct Site {
 #[wasm_bindgen]
 impl Site {
     /// `gate`: token of the site's sign-in, taken over so that the sign-out link stays.
+    /// `start`: the site has a start page.
     #[wasm_bindgen(constructor)]
-    pub fn new(gate: Option<String>, sample: bool) -> Result<Site, JsError> {
+    pub fn new(gate: Option<String>, sample: bool, start: bool) -> Result<Site, JsError> {
         let conn = db::open_in_memory().map_err(js_err)?;
-        let options = Options { banner: NOTICE.into(), gate, import: true, sample, receipts: true, start: false };
+        let options = Options { banner: NOTICE.into(), gate, import: true, sample, receipts: true, start };
         Ok(Site { db: Mutex::new(conn), files: HashMap::new(), options, upload: Upload { name: String::new(), data: Vec::new() } })
     }
 

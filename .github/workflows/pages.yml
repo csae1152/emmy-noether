@@ -69,10 +69,10 @@ jobs:
           ./target/release/emmy-noether --db demo.db import demo_ion.csv --profile trapped-ion
           ./target/release/emmy-noether --db demo.db import demo_flawed.csv
           for f in cryostat cryostat_log; do
-            ./target/release/emmy-noether --db demo.db import-context context/$f.csv --device demo_backend
+            ./target/release/emmy-noether --db demo.db import-context context/$f.csv --device "24-qubit superconducting chip"
           done
           for f in ion_trap ion_trap_log; do
-            ./target/release/emmy-noether --db demo.db import-context context/$f.csv --device demo_ion_trap
+            ./target/release/emmy-noether --db demo.db import-context context/$f.csv --device "Ion trap with 20 ions"
           done
           ./target/release/emmy-noether --db demo.db export --out site \
             --browser-import wasm/pkg \

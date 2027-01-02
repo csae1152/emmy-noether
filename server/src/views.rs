@@ -166,6 +166,8 @@ pub struct Nav {
     pub banner: String,
     /// Sign-out link; empty when sign-in is off.
     pub logout_href: String,
+    /// Start page of an open demo; empty elsewhere.
+    pub start_href: String,
     /// Who is signed in; empty when sign-in is off.
     pub user: String,
     /// Static export with a sign-in gate: script and expected token.
@@ -195,6 +197,7 @@ impl Nav {
             app_js: links.asset("app.js"),
             banner: banner.to_string(),
             logout_href: String::new(),
+            start_href: String::new(),
             user: String::new(),
             gate_js: String::new(),
             gate_token: String::new(),

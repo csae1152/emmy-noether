@@ -124,6 +124,7 @@ mod tests {
         assert!(start.contains("Open demo") && start.contains("id=\"features\"") && start.contains("href=\"import.html\""));
         assert!(!start.contains("<form") && read("login.html").contains("url=index.html"));
         let first = start.split("btn-primary wide\" href=\"").nth(1).unwrap().split('"').next().unwrap();
+        assert!(read(first).contains("class=\"to-start\" href=\"index.html\"") && !index.contains("to-start"));
         assert!(!read(first).contains("gate.js") && !read(first).contains("signout"));
         // `login.html?signout` is a valid target too
         let strip = |t: &str| t.split(['?', '#']).next().unwrap().to_string();
