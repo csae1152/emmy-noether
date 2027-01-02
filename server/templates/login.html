@@ -23,7 +23,7 @@
 
       <div class="login-error" id="login-error" role="alert" {% if error.is_empty() %}hidden{% endif %}>{{ error }}</div>
 
-      {% if !confirm.is_empty() %}<div class="login-info" role="status">Sign in once to activate your account.</div>{% endif %}
+      {% if !info.is_empty() %}<div class="login-info" role="status">{{ info }}</div>{% endif %}
 
       <label class="field">
         <span>{% if sign_up %}Email address or user name{% else %}User name{% endif %}</span>
@@ -39,6 +39,8 @@
           <button type="button" class="pw-toggle" id="pw-toggle" aria-label="Show password" aria-pressed="false">Show</button>
         </span>
       </label>
+
+      {% if forgot %}<p class="login-forgot"><a href="/forgot">Forgot password?</a></p>{% endif %}
 
       <input type="hidden" name="next" value="{{ next }}">
       {% if !confirm.is_empty() %}<input type="hidden" name="confirm" value="{{ confirm }}">{% endif %}

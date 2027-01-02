@@ -28,7 +28,7 @@ struct MailHtml<'a> {
     content: &'a Content,
 }
 
-/// What a mail says. `password` only if the operator has asked for it.
+/// What a mail says. `password`: text for the line of the password; `None`: no such line.
 pub struct Content {
     pub title: &'static str,
     pub intro: &'static str,
@@ -41,9 +41,9 @@ pub struct Content {
 
 impl Content {
     fn text(&self) -> String {
-        let password = self.password.as_ref().map_or("the one you chose".into(), |p| p.clone());
+        let password = self.password.as_ref().map_or(String::new(), |p| format!("Password: {p}\n"));
         format!(
-            "{}\n\n{}\n\nUser name: {}\nPassword: {password}\n\n{}: {}\n\n{}\n\nEmmy Noether\nCalibration-history analytics for quantum processors\n",
+            "{}\n\n{}\n\nUser name: {}\n{password}\n{}: {}\n\n{}\n\nEmmy Noether\nCalibration-history analytics for quantum processors\n",
             self.title, self.intro, self.user, self.button, self.link, self.note
         )
     }

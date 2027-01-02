@@ -434,8 +434,33 @@ pub struct LoginPage {
     pub gate_token: String,
     /// Token of the link in the registration mail.
     pub confirm: String,
-    /// Visitors can create an account.
+    /// Visitors can create an account, and have a new password sent.
     pub sign_up: bool,
+    pub forgot: bool,
+    pub info: String,
+}
+
+/// Steps to a new password: "forgot" (asks for the address), "sent", "reset"
+/// (asks for the password) and "expired".
+#[cfg(feature = "server")]
+#[derive(Template)]
+#[template(path = "password.html")]
+pub struct PasswordPage {
+    pub css: String,
+    pub emblem: String,
+    pub step: &'static str,
+    pub email: String,
+    pub token: String,
+    pub error: String,
+    pub saved_to: String,
+}
+
+#[cfg(feature = "server")]
+impl PasswordPage {
+    pub fn new(step: &'static str) -> PasswordPage {
+        let l = Links::Server;
+        PasswordPage { css: l.asset("app.css"), emblem: l.asset("emblem.svg"), step, email: String::new(), token: String::new(), error: String::new(), saved_to: String::new() }
+    }
 }
 
 #[cfg(feature = "server")]
@@ -472,6 +497,8 @@ impl LoginPage {
             gate_token: gate_token.into(),
             confirm: String::new(),
             sign_up: false,
+            forgot: false,
+            info: String::new(),
         }
     }
 }

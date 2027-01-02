@@ -124,9 +124,11 @@ sends a mail with the access data and a link to the sign-in page. The first
 sign-in through this link activates the account, so nobody can use an address
 that is not theirs. The address of the signed-in user is shown at the top of every page.
 
-> **Everybody with an account sees and can replace all data of the installation.**
-> There is no separation between customers yet: run one installation per
-> customer, and limit who can register with `EMMY_NOETHER_SIGN_UP_DOMAINS`.
+**Every account has its own data**, in a database file of its own
+(`<database>-accounts/…db`), so customers on one server do not see each other's devices.
+The account from `EMMY_NOETHER_USER` works on the main database; it does not see the data of
+the accounts in the app, but whoever can read the files of the server can. Colleagues who
+should work with the same data are put together with `users share`.
 
 ```bash
 export EMMY_NOETHER_SMTP_URL='smtps://user:password@mail.example.org'   # or smtp://…:587?tls=required
@@ -138,18 +140,25 @@ export EMMY_NOETHER_SIGN_UP_DOMAINS='example.org'                       # option
 Special characters in the SMTP password must be URL-encoded (`@` → `%40`). Without a
 mail server, registration works on one's own computer only: the mails are saved as files
 in the folder `mails` next to the database. On other addresses it is then off;
-`--no-sign-up` turns it off everywhere.
+`--no-sign-up` turns off new accounts everywhere.
 
 The mail says "the one you chose" instead of the password. `EMMY_NOETHER_MAIL_PASSWORD=1`
 puts the password itself into the mail. Better leave that off: mails are stored
 unencrypted for years, and many people use a password more than once.
 
 ```bash
-emmy-noether users list
-emmy-noether users remove ada@example.org     # also signs out; the address can register again
+emmy-noether users list                                            # with the file of each account
+emmy-noether users share bob@example.org --with ada@example.org    # bob works with ada's data
+emmy-noether users remove ada@example.org --delete-data            # without the option the data stay
+emmy-noether import data.csv --db noether-accounts/<file>.db       # import for an account
 ```
 
-There is no "forgot password" yet: remove the account and let the user register again.
+*Forgot password?* sends a link to set a new password. It is valid for one hour and once,
+and ends all sessions of the account. It also works with `--no-sign-up` if a mail server is
+set up. The password of the main account is set with `EMMY_NOETHER_PASSWORD` only.
+
+Back up the main database **and** the folder `…-accounts`.
+
 Passwords are stored as Argon2id hashes, tokens as SHA-256. The database then contains
 personal data (email addresses).
 
@@ -333,7 +342,7 @@ pilot partner shows which of them matter.
 
 | File | Content |
 |---|---|
-| `src/auth.rs`, `templates/login.html`, `templates/register.html`, `static/gate.js` | Sign-in and accounts: sessions, middleware, pages, static-site gate |
+| `src/auth.rs`, `templates/login.html`, `templates/register.html`, `templates/password.html`, `static/gate.js` | Sign-in and accounts: sessions, middleware, pages, static-site gate |
 | `src/mail.rs`, `templates/mail.html` | Registration mail: SMTP or files |
 | `src/site.rs`, `static/local.js`, `../wasm/` | Pages by file name; upload page that runs in the browser |
 | `src/audit.rs`, `templates/audit.html` | Data audit: verdicts, power, audit trail |

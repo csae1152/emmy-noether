@@ -198,7 +198,19 @@ enum Cmd {
 enum UsersCmd {
     List,
     /// Delete an account and sign it out; the address can then register again
-    Remove { email: String },
+    Remove {
+        email: String,
+        /// Also delete its calibration data, unless another account uses them
+        #[arg(long)]
+        delete_data: bool,
+    },
+    /// Let an account work with the data of another one, e.g. for colleagues
+    Share {
+        email: String,
+        /// Account whose data both will use
+        #[arg(long)]
+        with: String,
+    },
 }
 
 /// Accounts that visitors create themselves.
@@ -226,12 +238,9 @@ struct AccountArgs {
 }
 
 impl AccountArgs {
-    /// `None`: no registration. Without a mail server it exists on this
+    /// `None`: no registration and no new passwords. Without a mail server it exists on this
     /// computer only, and the mails are saved in `folder`.
     fn sign_up(self, address: std::net::SocketAddr, folder: PathBuf) -> Result<Option<auth::SignUp>> {
-        if self.no_sign_up {
-            return Ok(None);
-        }
         let mailer = match &self.smtp_url {
             Some(url) => mail::Mailer::smtp(url, self.mail_from.as_deref().context("--mail-from is missing: sender of the mails")?)?,
             None if address.ip().is_loopback() => mail::Mailer::folder(folder),
@@ -244,7 +253,7 @@ impl AccountArgs {
             None => anyhow::bail!("--public-url is missing: the address users see, for the link in the mail"),
         };
         let domains = self.sign_up_domains.iter().map(|d| d.trim().trim_start_matches('@').to_lowercase()).filter(|d| !d.is_empty()).collect();
-        Ok(Some(auth::SignUp { mailer, public_url, domains, mail_password: self.mail_password }))
+        Ok(Some(auth::SignUp { open: !self.no_sign_up, mailer, public_url, domains, mail_password: self.mail_password }))
     }
 }
 
@@ -530,18 +539,37 @@ async fn run(cli: Cli, launched: bool) -> Result<u8> {
         }
         Cmd::Users { cmd } => {
             let conn = db::open(&db_path(cli.db)?)?;
+            let folder = auth::space_folder(&conn);
             match cmd {
                 UsersCmd::List => {
                     for u in auth::users(&conn)? {
                         let since = chrono::DateTime::from_timestamp(u.created_at, 0).map(|t| t.format("%Y-%m-%d").to_string()).unwrap_or_default();
-                        println!("{}  {since}  {}", u.email, if u.confirmed { "active" } else { "not confirmed" });
+                        let state = if u.confirmed { "active" } else { "not confirmed" };
+                        println!("{}  {since}  {state}  {}", u.email, auth::space_file(&folder, &u.space)?.display());
                     }
                 }
-                UsersCmd::Remove { email } => {
-                    if !auth::remove_user(&conn, &email)? {
-                        anyhow::bail!("no account for {email}");
-                    }
+                UsersCmd::Remove { email, delete_data } => {
+                    let data = auth::remove_user(&conn, &email)?.map(|s| auth::space_file(&folder, &s)).transpose()?;
                     println!("removed: {email}");
+                    match data.filter(|f| f.exists()) {
+                        Some(f) if delete_data => {
+                            std::fs::remove_file(&f).with_context(|| format!("cannot delete {} (stop the server first)", f.display()))?;
+                            for end in ["-wal", "-shm"] {
+                                let _ = std::fs::remove_file(format!("{}{end}", f.display()));
+                            }
+                            println!("its data were deleted");
+                        }
+                        Some(f) => println!("its data are still there: {}", f.display()),
+                        None if delete_data => println!("no data deleted: there are none, or another account uses them"),
+                        None => {}
+                    }
+                }
+                UsersCmd::Share { email, with } => {
+                    let old = auth::share(&conn, &email, &with)?.map(|s| auth::space_file(&folder, &s)).transpose()?;
+                    println!("{email} now works with the data of {with}");
+                    if let Some(f) = old.filter(|f| f.exists()) {
+                        println!("its former data are still there: {}", f.display());
+                    }
                 }
             }
         }
@@ -598,14 +626,15 @@ async fn run(cli: Cli, launched: bool) -> Result<u8> {
                 })?,
             };
             if let Some(a) = auth.take() {
-                let sign_up = accounts.sign_up(listener.local_addr()?, db.with_file_name("mails"))?;
+                let sign_up = accounts.sign_up(listener.local_addr()?, std::path::absolute(db.with_file_name("mails"))?)?;
                 match &sign_up {
                     None => println!("registration: off"),
+                    Some(s) if !s.open => println!("registration: off; existing accounts can reset their password"),
                     Some(s) => {
                         if let Some(d) = s.mailer.saved_to() {
                             println!("registration: on, without a mail server; mails are saved in {}", d.display());
                         } else if s.domains.is_empty() {
-                            println!("registration: on for every email address – everybody with an account sees all data of this installation (limit it with --sign-up-domains)");
+                            println!("registration: on for every email address (limit it with --sign-up-domains)");
                         } else {
                             println!("registration: on for {}", s.domains.join(", "));
                         }

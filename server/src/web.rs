@@ -26,7 +26,8 @@ pub type Db = Arc<Mutex<Connection>>;
 
 #[derive(Clone)]
 pub struct AppState {
-    db: Db,
+    /// Data without sign-in. With sign-in only `data()` may be used.
+    main: Db,
     auth: Auth,
     login: bool,
     uploads: Uploads,
@@ -34,12 +35,38 @@ pub struct AppState {
 
 /// Latest uploads by random key, kept in memory so that their columns can be
 /// assigned in a second step.
-type Uploads = Arc<Mutex<VecDeque<(String, Arc<Upload>)>>>;
+type Uploads = Arc<Mutex<VecDeque<Kept>>>;
+/// Files kept per account, and altogether.
 const KEEP_UPLOADS: usize = 3;
+const KEEP_UPLOADS_TOTAL: usize = 8;
+
+struct Kept {
+    /// Data of the account the file belongs to.
+    space: String,
+    key: String,
+    file: Arc<Upload>,
+}
+
+impl AppState {
+    /// Data of the signed-in account. The middleware answers requests without
+    /// a session itself, so there always is one here; if not, no data at all
+    /// is the only right answer.
+    fn data(&self) -> Db {
+        match auth::current() {
+            Some(c) => c.db,
+            None if !self.login => self.main.clone(),
+            None => panic!("request for data without a session"),
+        }
+    }
+
+    fn space(&self) -> String {
+        auth::current().map(|c| c.space).unwrap_or_default()
+    }
+}
 
 impl FromRef<AppState> for Db {
     fn from_ref(s: &AppState) -> Db {
-        s.db.clone()
+        s.data()
     }
 }
 
@@ -60,7 +87,7 @@ pub fn router(conn: Connection, auth: Option<Auth>) -> Router {
     if login {
         auth.attach(db.clone()).expect("cannot create the tables of the accounts");
     }
-    let state = AppState { db, auth, login, uploads: Uploads::default() };
+    let state = AppState { main: db, auth, login, uploads: Uploads::default() };
     let mut r = Router::new()
         .route("/", get(overview))
         .route("/events", get(events_page))
@@ -78,6 +105,8 @@ pub fn router(conn: Connection, auth: Option<Auth>) -> Router {
         r = r
             .route("/login", get(auth::login_form).post(auth::login_submit))
             .route("/register", get(auth::register_form).post(auth::register_submit))
+            .route("/forgot", get(auth::forgot_form).post(auth::forgot_submit))
+            .route("/reset", get(auth::reset_form).post(auth::reset_submit))
             .route("/logout", get(auth::logout))
             .layer(middleware::from_fn_with_state(state.auth.clone(), auth::require_login));
     }
@@ -108,7 +137,7 @@ fn page<T: Template + HasNav>(st: &AppState, mut t: T) -> Res<Html<String>> {
     if st.login {
         let nav = t.nav_mut();
         nav.logout_href = "/logout".into();
-        nav.user = auth::current_user();
+        nav.user = auth::current().map(|c| c.user).unwrap_or_default();
     }
     Ok(Html(t.render()?))
 }
@@ -131,7 +160,8 @@ const L: Links = Links::Server;
 // ---------------------------------------------------------------------------
 
 async fn overview(State(st): State<AppState>, Query(q): Query<BackendQuery>) -> Res<Html<String>> {
-    let conn = st.db.lock().unwrap();
+    let db = st.data();
+    let conn = db.lock().unwrap();
     match pick_backend(&conn, q.backend)? {
         None => page(&st, views::empty(L, "")),
         Some(b) => page(&st, views::overview(&conn, L, "", &b, q.param.as_deref())?),
@@ -139,7 +169,8 @@ async fn overview(State(st): State<AppState>, Query(q): Query<BackendQuery>) -> 
 }
 
 async fn audit_page(State(st): State<AppState>, Query(q): Query<BackendQuery>) -> Res<Html<String>> {
-    let conn = st.db.lock().unwrap();
+    let db = st.data();
+    let conn = db.lock().unwrap();
     match pick_backend(&conn, q.backend)? {
         None => page(&st, views::empty(L, "")),
         Some(b) => page(&st, views::audit(&conn, L, "", &b)?),
@@ -147,7 +178,8 @@ async fn audit_page(State(st): State<AppState>, Query(q): Query<BackendQuery>) -
 }
 
 async fn events_page(State(st): State<AppState>, Query(q): Query<BackendQuery>) -> Res<Html<String>> {
-    let conn = st.db.lock().unwrap();
+    let db = st.data();
+    let conn = db.lock().unwrap();
     match pick_backend(&conn, q.backend)? {
         None => page(&st, views::empty(L, "")),
         Some(b) => page(&st, views::events(&conn, L, "", &b)?),
@@ -155,7 +187,8 @@ async fn events_page(State(st): State<AppState>, Query(q): Query<BackendQuery>) 
 }
 
 async fn qubit_page(State(st): State<AppState>, Path((backend, qubit)): Path<(String, i64)>) -> Res<Response> {
-    let conn = st.db.lock().unwrap();
+    let db = st.data();
+    let conn = db.lock().unwrap();
     match views::qubit(&conn, L, "", &backend, qubit)? {
         None => Ok((StatusCode::NOT_FOUND, "no such qubit").into_response()),
         Some(p) => Ok(page(&st, p)?.into_response()),
@@ -163,7 +196,8 @@ async fn qubit_page(State(st): State<AppState>, Path((backend, qubit)): Path<(St
 }
 
 async fn import_page(State(st): State<AppState>) -> Res<Html<String>> {
-    let conn = st.db.lock().unwrap();
+    let db = st.data();
+    let conn = db.lock().unwrap();
     page(&st, views::import(&conn, "auto", "", None)?)
 }
 
@@ -216,7 +250,8 @@ async fn import_upload(State(st): State<AppState>, headers: HeaderMap, mut form:
         _ => Some((StatusCode::BAD_REQUEST, "Choose a CSV or Excel file with data.".into())),
     };
     if let Some((status, msg)) = error {
-        let conn = st.db.lock().unwrap();
+        let db = st.data();
+    let conn = db.lock().unwrap();
         return Ok((status, page(&st, views::import(&conn, &choice, &msg, None)?)?).into_response());
     }
 
@@ -224,10 +259,16 @@ async fn import_upload(State(st): State<AppState>, headers: HeaderMap, mut form:
     let up = Arc::new(Upload { name: file, data: data.map(|d| d.to_vec()).unwrap_or_default() });
     {
         let mut kept = st.uploads.lock().unwrap();
-        kept.push_front((key.clone(), up.clone()));
-        kept.truncate(KEEP_UPLOADS);
+        let space = st.space();
+        kept.push_front(Kept { space: space.clone(), key: key.clone(), file: up.clone() });
+        let mut own = 0;
+        kept.retain(|k| {
+            own += (k.space == space) as usize;
+            k.space != space || own <= KEEP_UPLOADS
+        });
+        kept.truncate(KEEP_UPLOADS_TOTAL);
     }
-    let (db, u, wanted) = (st.db.clone(), up.clone(), choice.clone());
+    let (db, u, wanted) = (st.data(), up.clone(), choice.clone());
     let result = tokio::task::spawn_blocking(move || import::start(&db, &u, &wanted)).await?;
     import_step(&st, &up, &key, &choice, result)
 }
@@ -237,20 +278,25 @@ async fn import_assign(State(st): State<AppState>, headers: HeaderMap, Form(form
         return Ok((StatusCode::FORBIDDEN, "import refused: the request came from another web site").into_response());
     }
     let key = form.iter().find(|(k, _)| k == "upload").map(|(_, v)| v.clone()).unwrap_or_default();
-    let up = st.uploads.lock().unwrap().iter().find(|(k, _)| *k == key).map(|(_, u)| u.clone());
+    let up = {
+        let space = st.space();
+        st.uploads.lock().unwrap().iter().find(|k| k.key == key && k.space == space).map(|k| k.file.clone())
+    };
     let Some(up) = up else {
-        let conn = st.db.lock().unwrap();
+        let db = st.data();
+    let conn = db.lock().unwrap();
         let p = views::import(&conn, "auto", "This file is no longer available. Please upload it again.", None)?;
         return Ok((StatusCode::GONE, page(&st, p)?).into_response());
     };
-    let (db, u) = (st.db.clone(), up.clone());
+    let (db, u) = (st.data(), up.clone());
     let result = tokio::task::spawn_blocking(move || import::assign(&db, &u, &form)).await?;
     import_step(&st, &up, &key, "auto", result)
 }
 
 /// Page after an import step: result, assignment of the columns, or error.
 fn import_step(st: &AppState, up: &Upload, key: &str, choice: &str, result: anyhow::Result<Step>) -> Res<Response> {
-    let conn = st.db.lock().unwrap();
+    let db = st.data();
+    let conn = db.lock().unwrap();
     Ok(match result {
         Ok(Step::Done(s)) => {
             let mut p = views::import(&conn, "auto", "", Some((up.name.clone(), s)))?;
@@ -551,7 +597,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (db, mails) = (dir.path().join("a.db"), dir.path().join("mails"));
         let start = |operator: &str, domains: Vec<String>, mail_password: bool| {
-            let s = auth::SignUp { mailer: crate::mail::Mailer::folder(mails.clone()), public_url: "https://en.lab.org".into(), domains, mail_password };
+            let s = auth::SignUp { open: true, mailer: crate::mail::Mailer::folder(mails.clone()), public_url: "https://en.lab.org".into(), domains, mail_password };
             router(crate::db::open(&db).unwrap(), Some(Auth::new("op", operator).with_sign_up(Some(s))))
         };
         async fn send(app: &Router, method: &str, uri: &str, cookie: &str, body: &str) -> (StatusCode, HeaderMap, String) {
@@ -652,9 +698,215 @@ pub(crate) mod tests {
         conn.execute("UPDATE sessions SET expires_at = 1", []).unwrap();
         assert_eq!(send(&app, "GET", "/", &ada, "").await.0, StatusCode::SEE_OTHER);
         let ada = cookie(&send(&app, "POST", "/login", "", &login("")).await.1);
-        assert!(auth::remove_user(&conn, "ADA@lab.org").unwrap() && !auth::remove_user(&conn, "ada@lab.org").unwrap());
+        assert!(auth::remove_user(&conn, "ADA@lab.org").unwrap().is_some() && auth::remove_user(&conn, "ada@lab.org").is_err());
         assert_eq!(send(&app, "GET", "/", &ada, "").await.0, StatusCode::SEE_OTHER);
         assert_eq!(auth::users(&conn).unwrap().len(), 1);
+    }
+
+    struct Site {
+        app: Router,
+        dir: tempfile::TempDir,
+    }
+
+    impl Site {
+        fn new(open: bool) -> Site {
+            let dir = tempfile::tempdir().unwrap();
+            let s = Site { app: Router::new(), dir };
+            s.start(open)
+        }
+
+        fn start(mut self, open: bool) -> Site {
+            let s = auth::SignUp { open, mailer: crate::mail::Mailer::folder(self.dir.path().join("mails")), public_url: "http://x.org".into(), domains: vec![], mail_password: false };
+            self.app = router(self.conn(), Some(Auth::new("op", "op-secret").with_sign_up(Some(s))));
+            self
+        }
+
+        fn conn(&self) -> Connection {
+            crate::db::open(&self.dir.path().join("main.db")).unwrap()
+        }
+
+        async fn send(&self, method: &str, uri: &str, cookie: &str, kind: &str, body: String) -> (StatusCode, HeaderMap, String) {
+            let req = Request::builder().method(method).uri(uri).header(header::COOKIE, cookie).header(header::CONTENT_TYPE, kind).body(Body::from(body)).unwrap();
+            let res = self.app.clone().oneshot(req).await.unwrap();
+            let (status, headers) = (res.status(), res.headers().clone());
+            (status, headers, String::from_utf8_lossy(&res.into_body().collect().await.unwrap().to_bytes()).into_owned())
+        }
+
+        async fn get(&self, uri: &str, cookie: &str) -> (StatusCode, String) {
+            let r = self.send("GET", uri, cookie, "text/plain", String::new()).await;
+            (r.0, r.2)
+        }
+
+        async fn post(&self, uri: &str, cookie: &str, body: &str) -> (StatusCode, HeaderMap, String) {
+            self.send("POST", uri, cookie, "application/x-www-form-urlencoded", body.into()).await
+        }
+
+        /// Token in the newest mail; waits for the number of mails.
+        async fn token(&self, mails: usize, name: &str) -> String {
+            for _ in 0..200 {
+                let mut f: Vec<_> = std::fs::read_dir(self.dir.path().join("mails"))
+                    .map(|d| d.map(|f| f.unwrap().path()).filter(|f| f.extension().unwrap() == "html").collect())
+                    .unwrap_or_default();
+                f.sort();
+                if f.len() == mails {
+                    let text = std::fs::read_to_string(&f[mails - 1]).unwrap();
+                    if let Some(t) = text.split(&format!("{name}=")).nth(1) {
+                        return t[..64].to_string();
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            panic!("no mail number {mails} with {name}");
+        }
+
+        /// Signs in; the cookie, or `None`.
+        async fn login(&self, user: &str, password: &str, confirm: &str) -> Option<String> {
+            let (_, h, _) = self.post("/login", "", &format!("username={user}&password={password}&confirm={confirm}")).await;
+            h.get(header::SET_COOKIE).map(|c| c.to_str().unwrap().split(';').next().unwrap().to_string())
+        }
+
+        async fn account(&self, email: &str, mails: usize) -> String {
+            self.post("/register", "", &format!("email={email}&password=long-enough-1")).await;
+            let t = self.token(mails, "confirm").await;
+            self.login(email, "long-enough-1", &t).await.unwrap()
+        }
+
+        async fn upload(&self, cookie: &str, device: &str) -> (StatusCode, String) {
+            let mut csv = "backend,calibrated_at,qubit,param,value\n".to_string();
+            for d in 0..40 {
+                csv += &format!("{device},2026-{:02}-{:02},0,t1,0.000{}\n", 1 + d / 28, 1 + d % 28, 100 + d * 7 % 11);
+            }
+            let body = format!("--XX\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.csv\"\r\n\r\n{csv}\r\n--XX--\r\n");
+            let r = self.send("POST", "/import", cookie, "multipart/form-data; boundary=XX", body).await;
+            (r.0, r.2)
+        }
+    }
+
+    #[tokio::test]
+    async fn accounts_see_only_their_own_data() {
+        let site = Site::new(true);
+        let op = site.login("op", "op-secret", "").await.unwrap();
+        let (ada, bob) = (site.account("ada@a.org", 1).await, site.account("bob@b.org", 2).await);
+        let all = [(&op, "dev_op"), (&ada, "dev_ada"), (&bob, "dev_bob")];
+        let mut keys = Vec::new();
+        for (c, device) in all {
+            let (s, page) = site.upload(c, device).await;
+            assert_eq!(s, StatusCode::OK, "{page}");
+            keys.push(page.split("name=\"upload\" value=\"").nth(1).unwrap()[..64].to_string());
+        }
+        for (i, (c, own)) in all.iter().enumerate() {
+            for (j, (_, other)) in all.iter().enumerate() {
+                // every page and every address that returns data
+                for uri in ["/", "/events", "/audit", "/import"] {
+                    for uri in [uri.to_string(), format!("{uri}?backend={other}")] {
+                        let (s, page) = site.get(&uri, c).await;
+                        assert_eq!(s, StatusCode::OK);
+                        // the address asked for may be repeated nowhere but in one's own data
+                        assert_eq!(page.contains(other), i == j, "{own}: {uri}");
+                    }
+                }
+                let yes = |s: StatusCode| s == StatusCode::OK;
+                assert_eq!(yes(site.get(&format!("/qubit/{other}/0"), c).await.0), i == j);
+                assert_eq!(yes(site.get(&format!("/api/audit?backend={other}"), c).await.0), i == j);
+                let n = |t: String, key: &str| serde_json::from_str::<serde_json::Value>(&t).map(|v| if key.is_empty() { v.as_array().unwrap().len() } else { v[key].as_array().unwrap().len() }).unwrap_or(0);
+                assert_eq!(n(site.get(&format!("/api/heatmap?backend={other}&param=t1"), c).await.1, "cells") > 0, i == j);
+                assert_eq!(n(site.get(&format!("/api/qubit/{other}/0"), c).await.1, "") > 0, i == j);
+                // files waiting for an assignment
+                let s = site.post("/import/assign", c, &format!("upload={}&layout=long", keys[j])).await.0;
+                assert_eq!(s == StatusCode::GONE, i != j, "{own}: upload of {other}");
+            }
+        }
+        // the same device name in two accounts: nothing is overwritten
+        site.upload(&bob, "dev_ada").await;
+        let rows = |space: &str| -> i64 {
+            let f = auth::space_file(&auth::space_folder(&site.conn()), space).unwrap();
+            crate::db::open(&f).unwrap().query_row("SELECT COUNT(*) FROM imports", [], |r| r.get(0)).unwrap()
+        };
+        let users = auth::users(&site.conn()).unwrap();
+        assert_eq!((rows(&users[0].space), rows(&users[1].space)), (1, 2));
+
+        // colleagues: shared on request, for running sessions as well
+        let old = auth::share(&site.conn(), "bob@b.org", "ada@a.org").unwrap();
+        assert_eq!(old.as_deref(), Some(users[1].space.as_str()));
+        let page = site.get("/", &bob).await.1;
+        assert!(page.contains("dev_ada") && !page.contains("dev_bob") && page.contains("Signed in as bob@b.org"));
+        assert!(auth::remove_user(&site.conn(), "bob@b.org").unwrap().is_none(), "ada still uses the data");
+
+        // a new account with the address of a removed one starts empty
+        assert!(auth::remove_user(&site.conn(), "ada@a.org").unwrap().is_some());
+        let ada = site.account("ada@a.org", 3).await;
+        assert!(site.get("/", &ada).await.1.contains("No data yet"));
+        // a damaged entry leads to no data, and to no file elsewhere
+        site.conn().execute("UPDATE users SET space = '../main'", []).unwrap();
+        assert_eq!(site.get("/", &ada).await.0, StatusCode::INTERNAL_SERVER_ERROR);
+        // an account named like the operator does not become the operator
+        site.conn().execute("UPDATE users SET email = 'op', space = ?1", ["a".repeat(32)]).unwrap();
+        let c = site.login("op", "long-enough-1", "").await.unwrap();
+        assert!(site.get("/", &c).await.1.contains("No data yet"));
+        assert!(site.get("/", &op).await.1.contains("dev_op"));
+    }
+
+    #[tokio::test]
+    async fn new_password_by_mail() {
+        let site = Site::new(true);
+        let ada = site.account("ada@a.org", 1).await;
+        site.upload(&ada, "dev_ada").await;
+        assert!(site.get("/login", "").await.1.contains("href=\"/forgot\""));
+        assert_eq!(site.post("/forgot", "", "email=ada").await.0, StatusCode::BAD_REQUEST);
+
+        // same answer with and without an account, a mail only with one
+        let a = site.post("/forgot", "", "email=eve@a.org").await;
+        let b = site.post("/forgot", "", "email=Ada@a.org").await;
+        assert_eq!((a.0, a.2.replace("eve@", "ada@")), (b.0, b.2));
+        let old = site.token(2, "token").await;
+        site.post("/forgot", "", "email=ada@a.org").await;
+        let token = site.token(3, "token").await;
+
+        // only the newest link works, and asking changes nothing yet
+        assert_eq!(site.get(&format!("/reset?token={old}"), "").await.0, StatusCode::GONE);
+        for bad in ["", "?token=", "?token=0", &format!("?token={}", "0".repeat(64))] {
+            assert_eq!(site.get(&format!("/reset{bad}"), "").await.0, StatusCode::GONE, "{bad}");
+        }
+        assert_eq!(site.get("/", &ada).await.0, StatusCode::OK);
+        assert!(site.login("ada@a.org", "long-enough-1", "").await.is_some());
+        let (s, page) = site.get(&format!("/reset?token={token}"), "").await;
+        assert!(s == StatusCode::OK && page.contains("ada@a.org") && page.contains("new-password"));
+        // the links of registration and of a new password are not interchangeable
+        assert!(site.login("ada@a.org", "wrong-password", &token).await.is_none());
+
+        assert_eq!(site.post("/reset", "", &format!("token={token}&password=short")).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(site.post("/reset", "", &format!("token={old}&password=brand-new-pass")).await.0, StatusCode::GONE);
+        let (s, h, _) = site.post("/reset", "", &format!("token={token}&password=brand-new-pass")).await;
+        assert_eq!((s, &h[header::LOCATION]), (StatusCode::SEE_OTHER, &"/login?changed=1".parse().unwrap()));
+        // used up; all sessions ended; only the new password works; the data are still there
+        assert_eq!(site.post("/reset", "", &format!("token={token}&password=brand-new-pass2")).await.0, StatusCode::GONE);
+        assert_eq!(site.get("/", &ada).await.0, StatusCode::SEE_OTHER);
+        assert!(site.login("ada@a.org", "long-enough-1", "").await.is_none());
+        let ada = site.login("ada@a.org", "brand-new-pass", "").await.unwrap();
+        assert!(site.get("/", &ada).await.1.contains("dev_ada"));
+
+        // expired
+        site.conn().execute("UPDATE users SET reset_hash = ?1, reset_until = 1", [crate::hash::sha256_hex(token.as_bytes())]).unwrap();
+        assert_eq!(site.post("/reset", "", &format!("token={token}&password=brand-new-pass3")).await.0, StatusCode::GONE);
+        // registration closed: no new accounts, but new passwords
+        let site = site.start(false);
+        let page = site.get("/login", "").await.1;
+        assert!(page.contains("/forgot") && !page.contains("/register"));
+        assert_eq!(site.post("/register", "", "email=eve@a.org&password=long-enough-1").await.0, StatusCode::SEE_OTHER);
+        assert_eq!(auth::users(&site.conn()).unwrap().len(), 1);
+    }
+
+    /// Accounts of the first version had neither own data nor the columns for a new password.
+    #[tokio::test]
+    async fn older_accounts_are_kept() {
+        let site = Site::new(true);
+        let ada = site.account("ada@a.org", 1).await;
+        site.conn().execute_batch("ALTER TABLE users DROP COLUMN space; ALTER TABLE users DROP COLUMN reset_hash; ALTER TABLE users DROP COLUMN reset_until").unwrap();
+        let op = Site::login(&site, "op", "op-secret", "").await.unwrap();
+        site.upload(&op, "dev_op").await;
+        let site = site.start(true);
+        let page = site.get("/", &ada).await.1;
+        assert!(page.contains("No data yet") && page.contains("Signed in as ada@a.org"));
     }
 
     #[tokio::test]
