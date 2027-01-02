@@ -11,35 +11,22 @@
 </head>
 <body class="login-body">
 <div class="login">
-  <section class="login-brand" aria-hidden="true">
-    <div class="login-brand-top">
-      <span class="login-mark">EN</span>
-      <span class="login-name">Emmy Noether</span>
-    </div>
-    <div class="login-brand-mid">
-      <h1>Know when your quantum processor changed – and whether it was the whole device or one qubit.</h1>
-      <img src="{{ emblem }}" alt="" class="login-emblem">
-      <ul class="login-points">
-        <li><span class="dot local"></span>Level shifts in every calibration series</li>
-        <li><span class="dot sync"></span>Device-wide events separated from local defects</li>
-        <li><span class="dot white"></span>Superconducting, ion-trap and neutral-atom profiles</li>
-      </ul>
-    </div>
-    <div class="login-brand-foot">Calibration-history analytics for quantum processors</div>
-  </section>
+  {% include "login_brand.html" %}
 
   <section class="login-panel">
     <form class="login-card" method="post" action="{% if is_static %}#{% else %}/login{% endif %}" id="login-form" novalidate>
       <div class="login-card-head">
         <div class="login-card-brand"><span class="login-mark small">EN</span><span class="login-card-name">Emmy Noether</span></div>
         <h2>Sign in</h2>
-        <p>Use the account set up for this installation.</p>
+        {% if sign_up %}<p>Login or <a href="/register">Create Account</a></p>{% else %}<p>Use the account set up for this installation.</p>{% endif %}
       </div>
 
       <div class="login-error" id="login-error" role="alert" {% if error.is_empty() %}hidden{% endif %}>{{ error }}</div>
 
+      {% if !confirm.is_empty() %}<div class="login-info" role="status">Sign in once to activate your account.</div>{% endif %}
+
       <label class="field">
-        <span>User name</span>
+        <span>{% if sign_up %}Email address or user name{% else %}User name{% endif %}</span>
         <input name="username" id="username" type="text" autocomplete="username" autocapitalize="none"
                spellcheck="false" required value="{{ username }}" {% if username.is_empty() %}autofocus{% endif %}>
       </label>
@@ -54,8 +41,9 @@
       </label>
 
       <input type="hidden" name="next" value="{{ next }}">
+      {% if !confirm.is_empty() %}<input type="hidden" name="confirm" value="{{ confirm }}">{% endif %}
       <button class="btn-primary" type="submit" id="login-submit">Sign in</button>
-      <p class="login-small">Sessions end after 12 hours or when you sign out.</p>
+      <p class="login-small">You stay signed in for 8 days or until you sign out.</p>
     </form>
   </section>
 </div>

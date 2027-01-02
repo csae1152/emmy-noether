@@ -112,12 +112,48 @@ export EMMY_NOETHER_PASSWORD='a long passphrase'
 
 (`--user` / `--password` also work, but end up in the shell history;
 `--no-login` turns the sign-in off.) Sessions are random tokens in an
-HttpOnly cookie, kept in memory: they end after 12 hours, on sign-out or when
-the server restarts. Failed attempts are delayed. Without HTTPS the password
+HttpOnly cookie. They end after 8 days or on sign-out and survive a restart; a
+new password of this account ends its sessions. Failed attempts are delayed. Without HTTPS the password
 travels in clear text – put a reverse proxy with TLS in front for anything
 beyond a local network.
 
-The static export gets the same sign-in page, but a static site has no
+### Accounts
+
+*Create Account* on the sign-in page asks for an email address and a password and
+sends a mail with the access data and a link to the sign-in page. The first
+sign-in through this link activates the account, so nobody can use an address
+that is not theirs. The address of the signed-in user is shown at the top of every page.
+
+> **Everybody with an account sees and can replace all data of the installation.**
+> There is no separation between customers yet: run one installation per
+> customer, and limit who can register with `EMMY_NOETHER_SIGN_UP_DOMAINS`.
+
+```bash
+export EMMY_NOETHER_SMTP_URL='smtps://user:password@mail.example.org'   # or smtp://…:587?tls=required
+export EMMY_NOETHER_MAIL_FROM='Emmy Noether <noreply@example.org>'
+export EMMY_NOETHER_PUBLIC_URL='https://emmy.example.org'               # for the link in the mail
+export EMMY_NOETHER_SIGN_UP_DOMAINS='example.org'                       # optional
+```
+
+Special characters in the SMTP password must be URL-encoded (`@` → `%40`). Without a
+mail server, registration works on one's own computer only: the mails are saved as files
+in the folder `mails` next to the database. On other addresses it is then off;
+`--no-sign-up` turns it off everywhere.
+
+The mail says "the one you chose" instead of the password. `EMMY_NOETHER_MAIL_PASSWORD=1`
+puts the password itself into the mail. Better leave that off: mails are stored
+unencrypted for years, and many people use a password more than once.
+
+```bash
+emmy-noether users list
+emmy-noether users remove ada@example.org     # also signs out; the address can register again
+```
+
+There is no "forgot password" yet: remove the account and let the user register again.
+Passwords are stored as Argon2id hashes, tokens as SHA-256. The database then contains
+personal data (email addresses).
+
+The static export gets the same sign-in page, without accounts, but a static site has no
 server, so the check runs in the browser against a SHA-256 of
 `user:password`. That keeps casual visitors out of a demo; it is **not** access
 control – every page and data file can still be fetched directly. Never put
@@ -297,7 +333,8 @@ pilot partner shows which of them matter.
 
 | File | Content |
 |---|---|
-| `src/auth.rs`, `templates/login.html`, `static/gate.js` | Sign-in: sessions, middleware, sign-in page, static-site gate |
+| `src/auth.rs`, `templates/login.html`, `templates/register.html`, `static/gate.js` | Sign-in and accounts: sessions, middleware, pages, static-site gate |
+| `src/mail.rs`, `templates/mail.html` | Registration mail: SMTP or files |
 | `src/site.rs`, `static/local.js`, `../wasm/` | Pages by file name; upload page that runs in the browser |
 | `src/audit.rs`, `templates/audit.html` | Data audit: verdicts, power, audit trail |
 | `src/context.rs` | Readings and logs: changes, device-wide events, probability by chance |

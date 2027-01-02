@@ -256,3 +256,14 @@ table.trail td { overflow-wrap: anywhere; }
   .kpis { grid-template-columns: repeat(4, 1fr); }
   * { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
 }
+
+/* ---- accounts ---- */
+.topbar-user { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-size: 13px; font-weight: 550; }
+.topbar-user + .theme-toggle { margin-left: 0; flex: none; }
+.topbar .burger { flex: none; }
+.login-info { background: #e8f1fc; color: #1b5fb0; border: 1px solid #c6ddf6; border-radius: 8px; padding: 9px 12px; font-size: 13px; margin-bottom: 16px; }
+.login-text { margin: 0 0 16px; color: var(--ink-2); font-size: 13.5px; }
+.address { overflow-wrap: anywhere; color: var(--ink); }
+.field small { color: var(--ink-2); font-weight: 400; font-size: 12px; }
+.btn-secondary.wide { display: block; text-align: center; }
+@media (max-width: 800px) { .topbar-user { max-width: 46vw; } }

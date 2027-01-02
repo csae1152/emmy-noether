@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Create Account · Emmy Noether</title>
+<link rel="stylesheet" href="{{ css }}">
+</head>
+<body class="login-body">
+<div class="login">
+  {% include "login_brand.html" %}
+
+  <section class="login-panel">
+    {% if sent %}<div class="login-card" role="status">
+      <div class="login-card-head">
+        <div class="login-card-brand"><span class="login-mark small">EN</span><span class="login-card-name">Emmy Noether</span></div>
+        {% if saved_to.is_empty() %}<h2>Check your inbox</h2>
+        <p>We have sent an email with your access data to <strong class="address">{{ email }}</strong>.</p>
+      </div>
+      <p class="login-text">Open the link in it and sign in once to activate your account. Nothing there after a few minutes? Look into the spam folder, or create the account again.</p>
+        {% else %}<h2>Email saved, not sent</h2>
+        <p>The email with the access data for <strong class="address">{{ email }}</strong> is in this folder:</p>
+      </div>
+      <p class="login-text"><code class="address">{{ saved_to }}</code></p>
+      <p class="login-text">No mail server is set up for this installation yet. Open the newest .html file and use its link to activate the account.</p>
+      {% endif %}
+      <a class="btn-secondary wide" href="/login">Back to login</a>
+    </div>
+    {% else %}<form class="login-card" method="post" action="/register" id="register-form" novalidate>
+      <div class="login-card-head">
+        <div class="login-card-brand"><span class="login-mark small">EN</span><span class="login-card-name">Emmy Noether</span></div>
+        <h2>Create Account</h2>
+        <p>Already have one? <a href="/login">Login</a></p>
+      </div>
+
+      <div class="login-error" id="login-error" role="alert" {% if error.is_empty() %}hidden{% endif %}>{{ error }}</div>
+
+      <label class="field">
+        <span>Email address</span>
+        <input name="email" id="email" type="email" autocomplete="username" autocapitalize="none" spellcheck="false"
+               maxlength="254" required value="{{ email }}" {% if email.is_empty() %}autofocus{% endif %}>
+      </label>
+
+      <label class="field">
+        <span>Password</span>
+        <span class="pw">
+          <input name="password" id="password" type="password" autocomplete="new-password" minlength="10" maxlength="128" required
+                 {% if !email.is_empty() %}autofocus{% endif %}>
+          <button type="button" class="pw-toggle" id="pw-toggle" aria-label="Show password" aria-pressed="false">Show</button>
+        </span>
+        <small>At least 10 characters.</small>
+      </label>
+
+      <button class="btn-primary" type="submit" id="login-submit">Create Account</button>
+      <p class="login-small">We will send your access data to this address.</p>
+    </form>
+    <script>
+(function () {
+  var pw = document.getElementById('password'), t = document.getElementById('pw-toggle');
+  t.addEventListener('click', function () {
+    var show = pw.type === 'password';
+    pw.type = show ? 'text' : 'password';
+    t.textContent = show ? 'Hide' : 'Show';
+    t.setAttribute('aria-pressed', show);
+    t.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+    pw.focus();
+  });
+  var f = document.getElementById('register-form'), err = document.getElementById('login-error');
+  f.addEventListener('submit', function (e) {
+    var text = !f.email.value.trim() || !f.email.checkValidity() ? 'Enter a valid email address.'
+      : pw.value.length < 10 ? 'Choose a password with at least 10 characters.' : '';
+    if (text) { e.preventDefault(); err.textContent = text; err.hidden = false; return; }
+    document.getElementById('login-submit').classList.add('busy');
+  });
+})();
+</script>{% endif %}
+  </section>
+</div>
+</body>
+</html>

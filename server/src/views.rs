@@ -130,6 +130,8 @@ pub struct Nav {
     pub banner: String,
     /// Sign-out link; empty when sign-in is off.
     pub logout_href: String,
+    /// Who is signed in; empty when sign-in is off.
+    pub user: String,
     /// Static export with a sign-in gate: script and expected token.
     pub gate_js: String,
     pub gate_token: String,
@@ -155,6 +157,7 @@ impl Nav {
             app_js: links.asset("app.js"),
             banner: banner.to_string(),
             logout_href: String::new(),
+            user: String::new(),
             gate_js: String::new(),
             gate_token: String::new(),
         }
@@ -429,6 +432,31 @@ pub struct LoginPage {
     pub username: String,
     pub is_static: bool,
     pub gate_token: String,
+    /// Token of the link in the registration mail.
+    pub confirm: String,
+    /// Visitors can create an account.
+    pub sign_up: bool,
+}
+
+#[cfg(feature = "server")]
+#[derive(Template)]
+#[template(path = "register.html")]
+pub struct RegisterPage {
+    pub css: String,
+    pub emblem: String,
+    pub email: String,
+    pub error: String,
+    pub sent: bool,
+    /// Folder of the mails if no mail server is set up.
+    pub saved_to: String,
+}
+
+#[cfg(feature = "server")]
+impl RegisterPage {
+    pub fn new(email: &str, error: &str) -> RegisterPage {
+        let l = Links::Server;
+        RegisterPage { css: l.asset("app.css"), emblem: l.asset("emblem.svg"), email: email.into(), error: error.into(), sent: false, saved_to: String::new() }
+    }
 }
 
 impl LoginPage {
@@ -442,6 +470,8 @@ impl LoginPage {
             username: username.into(),
             is_static: links == Links::Static,
             gate_token: gate_token.into(),
+            confirm: String::new(),
+            sign_up: false,
         }
     }
 }

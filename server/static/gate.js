@@ -5,7 +5,7 @@
 // static site can still be downloaded directly. Use `emmy-noether serve` for
 // real sign-in.
 (function () {
-  var KEY = 'en_gate', TTL = 12 * 3600 * 1000;
+  var KEY = 'en_gate', TTL = 8 * 24 * 3600 * 1000;
   var meta = document.querySelector('meta[name="en-gate"]');
   if (!meta) return;
   var token = meta.getAttribute('content');

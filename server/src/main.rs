@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use emmy_noether_server::{analysis, audit, auth, browser, db, export, hash, import, launch, profiles, signal, site, views, web};
+use emmy_noether_server::{analysis, audit, auth, browser, db, export, hash, import, launch, mail, profiles, signal, site, views, web};
 use emmy_noether_signal::{decide, Decision, FileHash, Policy, Receipt, RECEIPT_SCHEMA};
 
 #[derive(Parser)]
@@ -184,7 +184,68 @@ enum Cmd {
         no_browser: bool,
         #[command(flatten)]
         login: LoginArgs,
+        #[command(flatten)]
+        accounts: AccountArgs,
     },
+    /// List or delete the accounts created on the registration page.
+    Users {
+        #[command(subcommand)]
+        cmd: UsersCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum UsersCmd {
+    List,
+    /// Delete an account and sign it out; the address can then register again
+    Remove { email: String },
+}
+
+/// Accounts that visitors create themselves.
+#[derive(clap::Args)]
+struct AccountArgs {
+    /// No registration page
+    #[arg(long)]
+    no_sign_up: bool,
+    /// Mail server, e.g. smtps://user:password@mail.example.org or
+    /// smtp://user:password@mail.example.org:587?tls=required (prefer the environment variable)
+    #[arg(long, env = "EMMY_NOETHER_SMTP_URL", hide_env_values = true)]
+    smtp_url: Option<String>,
+    /// Sender, e.g. "Emmy Noether <noreply@example.org>"
+    #[arg(long, env = "EMMY_NOETHER_MAIL_FROM")]
+    mail_from: Option<String>,
+    /// Address under which users reach this installation, for the link in the mail
+    #[arg(long, env = "EMMY_NOETHER_PUBLIC_URL")]
+    public_url: Option<String>,
+    /// Accept only addresses of these domains, e.g. example.org,lab.example.com
+    #[arg(long, env = "EMMY_NOETHER_SIGN_UP_DOMAINS", value_delimiter = ',')]
+    sign_up_domains: Vec<String>,
+    /// Put the password into the mail (not recommended: it stays readable in the mailbox)
+    #[arg(long, env = "EMMY_NOETHER_MAIL_PASSWORD", value_parser = clap::builder::FalseyValueParser::new())]
+    mail_password: bool,
+}
+
+impl AccountArgs {
+    /// `None`: no registration. Without a mail server it exists on this
+    /// computer only, and the mails are saved in `folder`.
+    fn sign_up(self, address: std::net::SocketAddr, folder: PathBuf) -> Result<Option<auth::SignUp>> {
+        if self.no_sign_up {
+            return Ok(None);
+        }
+        let mailer = match &self.smtp_url {
+            Some(url) => mail::Mailer::smtp(url, self.mail_from.as_deref().context("--mail-from is missing: sender of the mails")?)?,
+            None if address.ip().is_loopback() => mail::Mailer::folder(folder),
+            None => return Ok(None),
+        };
+        let public_url = match self.public_url {
+            Some(u) if u.starts_with("https://") || u.starts_with("http://") => u.trim_end_matches('/').to_string(),
+            Some(u) => anyhow::bail!("--public-url must start with https:// or http:// (is: {u})"),
+            None if address.ip().is_loopback() => browser::visit_url(address).trim_end_matches('/').to_string(),
+            None => anyhow::bail!("--public-url is missing: the address users see, for the link in the mail"),
+        };
+        let domains = self.sign_up_domains.iter().map(|d| d.trim().trim_start_matches('@').to_lowercase()).filter(|d| !d.is_empty()).collect();
+        Ok(Some(auth::SignUp { mailer, public_url, domains, mail_password: self.mail_password }))
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, clap::ValueEnum)]
@@ -467,6 +528,23 @@ async fn run(cli: Cli, launched: bool) -> Result<u8> {
                 println!("not checked: {} (add --attach)", a.name);
             }
         }
+        Cmd::Users { cmd } => {
+            let conn = db::open(&db_path(cli.db)?)?;
+            match cmd {
+                UsersCmd::List => {
+                    for u in auth::users(&conn)? {
+                        let since = chrono::DateTime::from_timestamp(u.created_at, 0).map(|t| t.format("%Y-%m-%d").to_string()).unwrap_or_default();
+                        println!("{}  {since}  {}", u.email, if u.confirmed { "active" } else { "not confirmed" });
+                    }
+                }
+                UsersCmd::Remove { email } => {
+                    if !auth::remove_user(&conn, &email)? {
+                        anyhow::bail!("no account for {email}");
+                    }
+                    println!("removed: {email}");
+                }
+            }
+        }
         Cmd::Profiles => {
             for (name, _) in profiles::BUILTIN {
                 let p = profiles::Profile::load(name)?;
@@ -488,7 +566,7 @@ async fn run(cli: Cli, launched: bool) -> Result<u8> {
                 println!("sign-in page: user '{}' (client-side check only – a static site is not access-controlled)", login.user);
             }
         }
-        Cmd::Serve { addr, no_browser, login } => {
+        Cmd::Serve { addr, no_browser, login, accounts } => {
             if launched {
                 let running = DEFAULT_ADDR.parse()?;
                 if launch::is_running(running) {
@@ -500,7 +578,7 @@ async fn run(cli: Cli, launched: bool) -> Result<u8> {
             }
             let db = db_path(cli.db)?;
             let conn = db::open(&db).with_context(|| format!("cannot open the database {}", db.display()))?;
-            let auth = (!login.no_login).then(|| auth::Auth::new(&login.user, &login.password));
+            let mut auth = (!login.no_login).then(|| auth::Auth::new(&login.user, &login.password));
             if let Some(a) = &auth {
                 println!("sign-in required: user '{}'", login.user);
                 if a.uses_defaults() {
@@ -510,7 +588,6 @@ async fn run(cli: Cli, launched: bool) -> Result<u8> {
                     );
                 }
             }
-            let app = web::router(conn, auth);
             let listener = match tokio::net::TcpListener::bind(&addr).await {
                 // port taken by another program: any free one will do after a double click
                 Err(e) if launched && matches!(e.kind(), ErrorKind::AddrInUse | ErrorKind::PermissionDenied) => {
@@ -520,6 +597,23 @@ async fn run(cli: Cli, launched: bool) -> Result<u8> {
                     format!("cannot listen on {addr} (is the server already running? try another --addr)")
                 })?,
             };
+            if let Some(a) = auth.take() {
+                let sign_up = accounts.sign_up(listener.local_addr()?, db.with_file_name("mails"))?;
+                match &sign_up {
+                    None => println!("registration: off"),
+                    Some(s) => {
+                        if let Some(d) = s.mailer.saved_to() {
+                            println!("registration: on, without a mail server; mails are saved in {}", d.display());
+                        } else if s.domains.is_empty() {
+                            println!("registration: on for every email address – everybody with an account sees all data of this installation (limit it with --sign-up-domains)");
+                        } else {
+                            println!("registration: on for {}", s.domains.join(", "));
+                        }
+                    }
+                }
+                auth = Some(a.with_sign_up(sign_up));
+            }
+            let app = web::router(conn, auth);
             let url = browser::visit_url(listener.local_addr()?);
             println!("emmy-noether: {url}  (database {})", db.display());
             // the socket already accepts connections, so the page cannot load too early

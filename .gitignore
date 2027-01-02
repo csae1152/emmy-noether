@@ -8,3 +8,5 @@ benchmarks/stage1c_matrix/results/
 *.db-wal
 *.db-shm
 wasm/pkg/
+# mails saved without a mail server (contain addresses)
+mails/

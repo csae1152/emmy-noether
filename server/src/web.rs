@@ -55,7 +55,12 @@ const MAX_UPLOAD: usize = 256 * 1024 * 1024;
 /// `auth = None` serves without sign-in (tests, or `serve --no-login`).
 pub fn router(conn: Connection, auth: Option<Auth>) -> Router {
     let login = auth.is_some();
-    let state = AppState { db: Arc::new(Mutex::new(conn)), auth: auth.unwrap_or_else(|| Auth::new("", "")), login, uploads: Uploads::default() };
+    let db = Arc::new(Mutex::new(conn));
+    let mut auth = auth.unwrap_or_else(|| Auth::new("", ""));
+    if login {
+        auth.attach(db.clone()).expect("cannot create the tables of the accounts");
+    }
+    let state = AppState { db, auth, login, uploads: Uploads::default() };
     let mut r = Router::new()
         .route("/", get(overview))
         .route("/events", get(events_page))
@@ -72,6 +77,7 @@ pub fn router(conn: Connection, auth: Option<Auth>) -> Router {
     if login {
         r = r
             .route("/login", get(auth::login_form).post(auth::login_submit))
+            .route("/register", get(auth::register_form).post(auth::register_submit))
             .route("/logout", get(auth::logout))
             .layer(middleware::from_fn_with_state(state.auth.clone(), auth::require_login));
     }
@@ -102,6 +108,7 @@ fn page<T: Template + HasNav>(st: &AppState, mut t: T) -> Res<Html<String>> {
     if st.login {
         let nav = t.nav_mut();
         nav.logout_href = "/logout".into();
+        nav.user = auth::current_user();
     }
     Ok(Html(t.render()?))
 }
@@ -162,7 +169,7 @@ async fn import_page(State(st): State<AppState>) -> Res<Html<String>> {
 
 /// Uploads change data, so a form on another web site must not trigger one
 /// (without sign-in there is no cookie that would prevent it).
-fn from_other_site(h: &HeaderMap) -> bool {
+pub(crate) fn from_other_site(h: &HeaderMap) -> bool {
     let get = |k: &str| h.get(k).and_then(|v| v.to_str().ok());
     match (get("sec-fetch-site"), get("origin")) {
         (Some(site), _) => !matches!(site, "same-origin" | "none"),
@@ -537,6 +544,124 @@ pub(crate) mod tests {
         assert_eq!(s, StatusCode::SEE_OTHER);
         let (s, _, _) = send(get_req("/", "en_session=forged")).await;
         assert_eq!(s, StatusCode::SEE_OTHER);
+    }
+
+    #[tokio::test]
+    async fn accounts_from_registration_to_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, mails) = (dir.path().join("a.db"), dir.path().join("mails"));
+        let start = |operator: &str, domains: Vec<String>, mail_password: bool| {
+            let s = auth::SignUp { mailer: crate::mail::Mailer::folder(mails.clone()), public_url: "https://en.lab.org".into(), domains, mail_password };
+            router(crate::db::open(&db).unwrap(), Some(Auth::new("op", operator).with_sign_up(Some(s))))
+        };
+        async fn send(app: &Router, method: &str, uri: &str, cookie: &str, body: &str) -> (StatusCode, HeaderMap, String) {
+            let req = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(header::COOKIE, cookie)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header("sec-fetch-site", if cookie == "foreign" { "cross-site" } else { "same-origin" })
+                .header(header::HOST, "evil.example")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            let res = app.clone().oneshot(req).await.unwrap();
+            let (status, headers) = (res.status(), res.headers().clone());
+            (status, headers, String::from_utf8_lossy(&res.into_body().collect().await.unwrap().to_bytes()).into_owned())
+        }
+        let newest = || {
+            let mut f: Vec<_> = std::fs::read_dir(&mails).unwrap().map(|f| f.unwrap().path()).filter(|f| f.extension().unwrap() == "html").collect();
+            f.sort();
+            std::fs::read_to_string(f.last().unwrap()).unwrap()
+        };
+        let token = |mail: &str| mail.split("confirm=").nth(1).map(|t| t[..64].to_string());
+        let cookie = |h: &HeaderMap| h[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_string();
+        let app = start("op-secret", vec![], false);
+
+        let (s, _, page) = send(&app, "GET", "/login", "", "").await;
+        assert!(s == StatusCode::OK && page.contains("Login or") && page.contains("href=\"/register\""));
+        assert!(send(&app, "GET", "/register", "", "").await.2.contains("Create Account"));
+        // refused: address, password, other site
+        for bad in ["email=ada&password=long-enough-1", "email=ada@lab.org&password=short", "email=ada@lab.org&password=Ada@lab.org"] {
+            assert_eq!(send(&app, "POST", "/register", "", bad).await.0, StatusCode::BAD_REQUEST, "{bad}");
+        }
+        assert_eq!(send(&app, "POST", "/register", "foreign", "email=ada@lab.org&password=long-enough-1").await.0, StatusCode::FORBIDDEN);
+        assert!(!mails.exists());
+
+        let (s, _, page) = send(&app, "POST", "/register", "", "email=Ada%40Lab.org&password=long-enough-1").await;
+        assert!(s == StatusCode::OK && page.contains("ada@lab.org"), "{page}");
+        let mail = newest();
+        assert!(mail.contains("ada@lab.org") && !mail.contains("long-enough-1") && !mail.contains("evil.example"));
+        let confirm = token(&mail).unwrap();
+        assert!(mail.contains(&format!("https://en.lab.org/login?confirm={confirm}")));
+
+        // not without the link, not with a wrong one, and the link alone is not enough
+        let login = |c: &str| format!("username=ada@lab.org&password=long-enough-1&next=%2Fevents&confirm={c}");
+        assert!(send(&app, "POST", "/login", "", &login("")).await.2.contains("not active yet"));
+        assert_eq!(send(&app, "POST", "/login", "", &login(&"0".repeat(64))).await.0, StatusCode::UNAUTHORIZED);
+        let (_, _, page) = send(&app, "POST", "/login", "", &login(&confirm).replace("enough", "wrong")).await;
+        assert!(page.contains("Wrong user name or password") && page.contains(&confirm), "the link stays usable");
+        assert!(send(&app, "GET", &format!("/login?confirm={confirm}"), "", "").await.2.contains("activate your account"));
+        assert!(!send(&app, "GET", "/login?confirm=%22%3E%3Cscript%3E", "", "").await.2.contains("\"><script>"));
+        let (s, h, _) = send(&app, "POST", "/login", "", &login(&confirm)).await;
+        assert_eq!((s, &h[header::LOCATION]), (StatusCode::SEE_OTHER, &"/events".parse().unwrap()));
+        let set = h[header::SET_COOKIE].to_str().unwrap();
+        assert!(set.contains("Max-Age=691200") && set.contains("HttpOnly") && set.contains("; Secure"), "{set}");
+        let ada = cookie(&h);
+        let (s, _, page) = send(&app, "GET", "/", &ada, "").await;
+        assert!(s == StatusCode::OK && page.contains("Signed in as ada@lab.org"));
+        // from now on without the link
+        assert_eq!(send(&app, "POST", "/login", "", &login("")).await.0, StatusCode::SEE_OTHER);
+
+        // registering again neither changes the account nor tells anybody
+        let (s, _, page) = send(&app, "POST", "/register", "", "email=ada@lab.org&password=another-one-2").await;
+        assert!(s == StatusCode::OK && !page.contains("already"));
+        assert!(newest().contains("already have an account") && token(&newest()).is_none());
+        assert_eq!(send(&app, "POST", "/login", "", "username=ada@lab.org&password=another-one-2").await.0, StatusCode::UNAUTHORIZED);
+        // at most three mails per hour to one address
+        assert_eq!(send(&app, "POST", "/register", "", "email=ada@lab.org&password=another-one-2").await.0, StatusCode::OK);
+        assert_eq!(send(&app, "POST", "/register", "", "email=ada@lab.org&password=another-one-2").await.0, StatusCode::TOO_MANY_REQUESTS);
+
+        let (_, h, _) = send(&app, "POST", "/login", "", "username=op&password=op-secret").await;
+        let op = cookie(&h);
+        // neither password nor tokens are in the database
+        let conn = crate::db::open(&db).unwrap();
+        let all: String = conn.query_row("SELECT group_concat(password_hash || confirm_hash) || (SELECT group_concat(token_hash) FROM sessions) FROM users", [], |r| r.get(0)).unwrap();
+        assert!(all.contains("$argon2id$") && !all.contains("long-enough") && !all.contains(&confirm) && !all.contains(ada.split('=').nth(1).unwrap()));
+
+        // after a restart the sessions go on; the operator's ends with the password
+        let app = start("op-secret", vec![], false);
+        for c in [&ada, &op] {
+            assert_eq!(send(&app, "GET", "/", c, "").await.0, StatusCode::OK);
+        }
+        let app = start("new-secret", vec!["lab.org".into()], true);
+        assert_eq!(send(&app, "GET", "/", &op, "").await.0, StatusCode::SEE_OTHER);
+        assert_eq!(send(&app, "GET", "/", &ada, "").await.0, StatusCode::OK);
+
+        // limited domains, and the password in the mail on request (escaped)
+        for bad in ["eve@other.org", "eve@notlab.org", "eve@lab.org.evil.com"] {
+            assert_eq!(send(&app, "POST", "/register", "", &format!("email={bad}&password=long-enough-1")).await.0, StatusCode::BAD_REQUEST, "{bad}");
+        }
+        assert_eq!(send(&app, "POST", "/register", "", "email=bob@lab.org&password=%3Cb%3Elong-enough").await.0, StatusCode::OK);
+        assert!(newest().contains("long-enough") && !newest().contains("<b>long"));
+        // expired link
+        conn.execute("UPDATE users SET confirm_until = 1 WHERE email = 'bob@lab.org'", []).unwrap();
+        let body = format!("username=bob@lab.org&password=%3Cb%3Elong-enough&confirm={}", token(&newest()).unwrap());
+        assert!(send(&app, "POST", "/login", "", &body).await.2.contains("not active yet"));
+
+        // expired session, removed account, sign-out
+        conn.execute("UPDATE sessions SET expires_at = 1", []).unwrap();
+        assert_eq!(send(&app, "GET", "/", &ada, "").await.0, StatusCode::SEE_OTHER);
+        let ada = cookie(&send(&app, "POST", "/login", "", &login("")).await.1);
+        assert!(auth::remove_user(&conn, "ADA@lab.org").unwrap() && !auth::remove_user(&conn, "ada@lab.org").unwrap());
+        assert_eq!(send(&app, "GET", "/", &ada, "").await.0, StatusCode::SEE_OTHER);
+        assert_eq!(auth::users(&conn).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn no_registration_without_settings() {
+        let app = router(demo_db(), Some(Auth::new("op", "secret")));
+        assert!(!get(app.clone(), "/login").await.1.contains("/register"));
+        assert_eq!(get(app, "/register").await.0, StatusCode::SEE_OTHER);
     }
 
     #[tokio::test]

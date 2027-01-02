@@ -26,4 +26,6 @@ pub mod browser;
 #[cfg(feature = "server")]
 pub mod launch;
 #[cfg(feature = "server")]
+pub mod mail;
+#[cfg(feature = "server")]
 pub mod web;
