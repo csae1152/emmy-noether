@@ -46,9 +46,11 @@
       {% if !confirm.is_empty() %}<input type="hidden" name="confirm" value="{{ confirm }}">{% endif %}
       <button class="btn-primary" type="submit" id="login-submit">Sign in</button>
       <p class="login-small">You stay signed in for 8 days or until you sign out.</p>
+      <p class="login-more"><a href="#features">See what it can do ↓</a></p>
     </form>
   </section>
 </div>
+{% include "features.html" %}
 <script>
 (function () {
   var pw = document.getElementById('password'), t = document.getElementById('pw-toggle');
