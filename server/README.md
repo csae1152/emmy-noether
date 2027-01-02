@@ -296,6 +296,14 @@ python benchmarks/stage1/make_demo_data_ion.py --out /tmp/demo_ion.csv
 ./target/release/emmy-noether import /tmp/demo_ion.csv --profile trapped-ion --db demo.db
 ```
 
+Synthetic neutral-atom demo (36 sites, four calibrations a day, a laser event, a
+vacuum event and a local defect on site 14):
+
+```bash
+python benchmarks/stage1/make_demo_data_atoms.py --out /tmp/demo_atoms.csv
+./target/release/emmy-noether import /tmp/demo_atoms.csv --profile neutral-atom --db demo.db
+```
+
 Databases from v0.1 are reset on first use (schema change) – import the CSV
 files again.
 

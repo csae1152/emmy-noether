@@ -50,6 +50,7 @@ jobs:
         run: |
           python benchmarks/stage1/make_demo_data.py --out demo.csv
           python benchmarks/stage1/make_demo_data_ion.py --out demo_ion.csv
+          python benchmarks/stage1/make_demo_data_atoms.py --out demo_atoms.csv
           python benchmarks/stage1/make_demo_context.py --out context
           python benchmarks/stage1/make_demo_data_flawed.py --out demo_flawed.csv
 
@@ -67,12 +68,16 @@ jobs:
           cargo build --release -p emmy-noether-server
           ./target/release/emmy-noether --db demo.db import demo.csv
           ./target/release/emmy-noether --db demo.db import demo_ion.csv --profile trapped-ion
+          ./target/release/emmy-noether --db demo.db import demo_atoms.csv --profile neutral-atom
           ./target/release/emmy-noether --db demo.db import demo_flawed.csv
           for f in cryostat cryostat_log; do
             ./target/release/emmy-noether --db demo.db import-context context/$f.csv --device "24-qubit superconducting chip"
           done
           for f in ion_trap ion_trap_log; do
             ./target/release/emmy-noether --db demo.db import-context context/$f.csv --device "Ion trap with 20 ions"
+          done
+          for f in atoms atoms_log; do
+            ./target/release/emmy-noether --db demo.db import-context context/$f.csv --device "Neutral-atom array with 36 sites"
           done
           ./target/release/emmy-noether --db demo.db export --out site \
             --browser-import wasm/pkg \

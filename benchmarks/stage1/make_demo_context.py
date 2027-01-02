@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Synthetic surroundings of the two demo devices: cryostat and laser readings
+"""Synthetic surroundings of the three demo devices: cryostat and laser readings
 plus a log, with KNOWN relations to the device-wide events of the calibration
-data from make_demo_data.py (days 150 and 290) and make_demo_data_ion.py
-(day 25).
+data from make_demo_data.py (days 150 and 290), make_demo_data_ion.py (day 25)
+and make_demo_data_atoms.py (days 22 and 38).
 
 Superconducting device, cryostat (hourly, 400 days):
 - MXC temperature:       steps up a few hours before both events (related)
@@ -16,8 +16,12 @@ Log: seven entries, two of them at the events.
 Ion trap (hourly, 60 days): laser power steps down at the event (related),
 lab temperature and vacuum pressure are unrelated. Log: four entries.
 
+Neutral atoms (hourly, 60 days): the power of the Rydberg laser steps down at
+the first event, the vacuum pressure steps up at the second (both related), lab
+temperature is unrelated. Log: four entries.
+
     python make_demo_context.py --out DIR
-writes cryostat.csv, cryostat_log.csv, ion_trap.csv, ion_trap_log.csv.
+writes cryostat.csv, ion_trap.csv, atoms.csv, and a ..._log.csv for each.
 """
 
 import argparse
@@ -29,6 +33,7 @@ import numpy as np
 
 SC_START = datetime(2025, 11, 1, tzinfo=timezone.utc)
 ION_START = datetime(2026, 9, 1, tzinfo=timezone.utc)
+ATOMS_START = datetime(2026, 10, 1, tzinfo=timezone.utc)
 
 
 def write(path: Path, header: list[str], rows) -> None:
@@ -105,6 +110,26 @@ def ion_trap(rng):
     return header, rows, log
 
 
+def atoms(rng):
+    n = 60 * 24
+    day = np.arange(n) / 24.0
+    power = 310 - 18 * (day >= 21.9) + ar1(rng, n, 0.6, 1.5)
+    lab = 21.0 + 0.5 * np.sin(2 * np.pi * (day - 0.4)) + ar1(rng, n, 0.95, 0.3)
+    vacuum = 4.0e-11 * np.exp(ar1(rng, n, 0.8, 0.06)) * np.where(day >= 37.9, 1.8, 1.0)
+    header = ["Time", "Rydberg laser power (mW)", "Lab temperature (°C)", "Vacuum pressure (mbar)"]
+    rows = [
+        [(ATOMS_START + timedelta(hours=int(i))).strftime("%Y-%m-%d %H:%M"), f"{power[i]:.1f}", f"{lab[i]:.1f}", f"{vacuum[i]:.2e}"]
+        for i in range(n)
+    ]
+    log = [
+        (9.4, "Camera alignment"),
+        (21.8, "Rydberg laser realigned"),
+        (37.7, "Ion pump switched off and on again"),
+        (52.5, "Update of the control software"),
+    ]
+    return header, rows, log
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", type=Path, default=Path("."))
@@ -112,7 +137,8 @@ def main() -> None:
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(args.seed)
-    for name, start, make in (("cryostat", SC_START, cryostat), ("ion_trap", ION_START, ion_trap)):
+    for name, start, make in (("cryostat", SC_START, cryostat), ("ion_trap", ION_START, ion_trap),
+                              ("atoms", ATOMS_START, atoms)):
         header, rows, log = make(rng)
         write(args.out / f"{name}.csv", header, rows)
         entries = [((start + timedelta(days=d)).strftime("%Y-%m-%d %H:%M"), text) for d, text in log]
