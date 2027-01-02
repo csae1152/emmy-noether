@@ -46,7 +46,7 @@ for (const type of ['click', 'auxclick']) {
     if (link?.hasAttribute('download') && site?.has(href)) {
       e.preventDefault();
       const a = document.createElement('a');
-      a.href = URL.createObjectURL(new Blob([site.file(href)], { type: 'application/json' }));
+      a.href = URL.createObjectURL(new Blob([site.file(href)], { type: href.endsWith('.csv') ? 'text/csv' : 'application/json' }));
       a.download = link.getAttribute('download');
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 10000);
@@ -80,6 +80,9 @@ document.addEventListener('submit', e => {
     e.preventDefault();
     const fields = new URLSearchParams(new FormData(form, e.submitter)).toString();
     run(e.submitter, s => s.assign(fields));
+  } else if (form.id === 'receipt-form' && site) {
+    e.preventDefault();
+    open(site.receipt(new URLSearchParams(new FormData(form)).toString()));
   } else if (form.id === 'import-form') {
     e.preventDefault();
     const file = form.elements.file.files[0];

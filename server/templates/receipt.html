@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}Calibration receipt · {{ device }}{% endblock %}
+{% block content %}
+{% if available %}
+<div class="audit-head">
+  <div><h1>Calibration receipt: {{ device }}</h1>
+  <p class="caption">Did the device change between two benchmark runs, and would the data have shown it? To enclose with a result.</p></div>
+  {% if view.is_some() %}<p class="import-links no-print"><button type="button" class="btn-secondary" data-print>Print or save as PDF</button>
+  <a class="btn-secondary" href="{{ json_href }}" download="{{ file_name }}">Download JSON</a></p>{% endif %}
+</div>
+{% if form %}<form class="panel receipt-form no-print" method="get" action="/receipt" id="receipt-form">
+  <input type="hidden" name="backend" value="{{ device }}">
+  <label class="field"><span>Baseline run (UTC)</span><input name="baseline" type="datetime-local" step="1" value="{{ ask.baseline }}"></label>
+  <label class="field"><span>Run in question (UTC)</span><input name="run" type="datetime-local" step="1" value="{{ ask.run }}"></label>
+  <label class="field"><span>Qubits used (optional)</span><input name="qubits" type="text" inputmode="numeric" placeholder="e.g. 3, 4, 5" value="{{ ask.qubits }}"></label>
+  <button class="btn-primary" type="submit">Create receipt</button>
+</form>{% else %}<p class="hint">Example: the latest values compared with those 14 days before. In the program and for files analysed in the browser, you choose the runs.</p>{% endif %}
+{% if !error.is_empty() %}<div class="login-error" role="alert">{{ error }}</div>{% endif %}
+{% if let Some(v) = view %}
+<section class="panel receipt-answer {{ v.verdict }}">
+  <h2><span class="verdict {{ v.verdict }}">{{ v.r.check.verdict.name() }}</span> {{ v.title }}</h2>
+  <p>{{ v.text }}</p>
+  <p class="hint">{{ v.r.check.baseline.format("%Y-%m-%d %H:%M") }} → {{ v.r.check.run.format("%Y-%m-%d %H:%M") }} UTC · data until {{ v.r.check.data_until.format("%Y-%m-%d %H:%M") }} UTC</p>
+  {% if !v.note.is_empty() %}<p>Reason: {{ v.note }}.</p>{% endif %}
+  {% if v.provisional %}<p>Provisional: a shift shortly before the run may not be visible yet. Check again in some days.</p>{% endif %}
+  {% if !v.findings.is_empty() %}<ul>{% for f in v.findings %}<li>{{ f }}</li>{% endfor %}</ul>{% endif %}
+</section>
+<section class="panel">
+  <h2>What could have been found?</h2>
+  <p class="caption">Smallest change between the two runs that is found with a probability of at least 80 %. Smaller changes can go unnoticed.</p>
+  <div class="scroll"><table class="data"><thead><tr><th>Quantity</th><th class="num">On all qubits</th>{% if v.single %}<th class="num">On a single qubit in use</th>{% endif %}</tr></thead><tbody>
+  {% for (q, a, s) in v.limits %}<tr><td>{{ q }}</td><td class="num">{{ a }}</td>{% if v.single %}<td class="num">{{ s }}</td>{% endif %}</tr>{% endfor %}</tbody></table></div>
+  {% if v.relative %}<p class="caption">× 1.50 means: half as much again, or a fall to 1/1.50.</p>{% endif %}
+  <p class="caption">{{ v.memory }}</p>
+</section>
+<section class="panel">
+  <h2>Origin</h2>
+  <div class="scroll"><table class="data origin"><tbody>
+    <tr><td>Quality of the data</td><td><span class="verdict {{ v.data_verdict }}">{{ v.data_verdict }}</span> {{ v.data }}</td></tr>
+    <tr><td>Program</td><td>{{ v.r.program }}, profile {{ v.r.profile }}</td></tr>
+    <tr><td>Measurements</td><td><a href="{{ history_href }}" download="{{ history_name }}">{{ history_name }}</a><br><code>{{ v.r.input.sha256 }}</code></td></tr>
+    <tr><td>Result</td><td><code>{{ v.r.result_sha256 }}</code></td></tr>
+  </tbody></table></div>
+  <p class="caption">Anyone can compute this receipt again: download both files and run
+    <code>emmy-noether verify-receipt {{ file_name }} --input {{ history_name }}</code>. To record the files of your benchmark as well, use
+    <code>emmy-noether receipt … --attach</code>. The receipt describes the calibration data; it does not certify the benchmark.</p>
+</section>
+{% endif %}
+{% else %}<section class="panel"><h2>{{ device }}</h2><p>This device was imported with an older version that did not keep the single measurements.
+  Import its file again to see this page.</p></section>{% endif %}
+{% endblock %}

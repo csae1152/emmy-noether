@@ -192,7 +192,7 @@ fn d20() -> String {
     "20d".into()
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Profile {
     pub name: String,
     pub description: String,

@@ -342,6 +342,14 @@ pub enum RunVerdict {
 }
 
 impl RunVerdict {
+    pub fn name(self) -> &'static str {
+        match self {
+            RunVerdict::Clean => "clean",
+            RunVerdict::Affected => "affected",
+            RunVerdict::Unknown => "unknown",
+        }
+    }
+
     /// Exit status of `emmy-noether check`.
     pub fn exit_code(self) -> u8 {
         match self {

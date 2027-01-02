@@ -26,6 +26,7 @@ askama = "0.14"
 calamine = { version = "0.40", features = ["chrono"] }
 chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
 csv = "1"
+flate2 = "1"
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

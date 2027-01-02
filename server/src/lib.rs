@@ -11,6 +11,7 @@ pub mod context;
 pub mod db;
 pub mod export;
 pub mod hash;
+pub mod history;
 pub mod import;
 pub mod mapping;
 pub mod profiles;

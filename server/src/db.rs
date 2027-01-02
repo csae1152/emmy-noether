@@ -72,6 +72,8 @@ fn init(conn: Connection, name: &str) -> Result<Connection> {
             PRIMARY KEY(backend, name));
          CREATE TABLE IF NOT EXISTS audits (
             backend TEXT PRIMARY KEY, data_json TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS histories (
+            backend TEXT PRIMARY KEY, profile_json TEXT NOT NULL, csv BLOB NOT NULL, overlay_json TEXT);
          CREATE TABLE IF NOT EXISTS notes (
             backend TEXT NOT NULL, time TEXT NOT NULL, text TEXT NOT NULL,
             PRIMARY KEY(backend, time, text));

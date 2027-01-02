@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Emmy Noether shows when a quantum processor changed, and whether it was the whole device or one qubit. Open demo with synthetic data.">
+<title>Emmy Noether · calibration-history analytics for quantum processors</title>
+<link rel="stylesheet" href="{{ css }}">
+</head>
+<body class="login-body">
+<div class="login">
+  {% include "login_brand.html" %}
+
+  <section class="login-panel">
+    <div class="login-card">
+      <div class="login-card-head">
+        <div class="login-card-brand"><span class="login-mark small">EN</span><span class="login-card-name">Emmy Noether</span></div>
+        <h2>Try the demo</h2>
+        <p class="start-what">Know when your quantum processor changed, and whether it was the whole device or one qubit.</p>
+        <p>No account needed. All data are synthetic, no real device.</p>
+      </div>
+      <a class="btn-primary wide" href="{{ demo_href }}">Open demo</a>
+      {% if import %}<a class="btn-secondary wide start-second" href="import.html">Analyse your own file</a>
+      <p class="login-small">Your file stays in your browser. Nothing is uploaded.</p>{% endif %}
+      <p class="login-more"><a href="#features">See what it can do ↓</a> · <a href="https://github.com/csae1152/emmy-noether">Source code</a></p>
+    </div>
+  </section>
+</div>
+{% include "features.html" %}
+</body>
+</html>

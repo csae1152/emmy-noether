@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use emmy_noether_server::history::Ask;
 use emmy_noether_server::import::{self, Step, Upload};
 use emmy_noether_server::site::{self, File, Options};
 use emmy_noether_server::{db, views};
@@ -33,7 +34,7 @@ impl Site {
     #[wasm_bindgen(constructor)]
     pub fn new(gate: Option<String>, sample: bool) -> Result<Site, JsError> {
         let conn = db::open_in_memory().map_err(js_err)?;
-        let options = Options { banner: NOTICE.into(), gate, import: true, sample };
+        let options = Options { banner: NOTICE.into(), gate, import: true, sample, receipts: true, start: false };
         Ok(Site { db: Mutex::new(conn), files: HashMap::new(), options, upload: Upload { name: String::new(), data: Vec::new() } })
     }
 
@@ -51,6 +52,18 @@ impl Site {
         let form: Vec<(String, String)> = form_urlencoded::parse(form.as_bytes()).into_owned().collect();
         let step = import::assign(&self.db, &self.upload, &form);
         self.next_page(step, "auto")
+    }
+
+    /// Receipt for the runs of the form (URL-encoded); returns the name of its page.
+    pub fn receipt(&mut self, form: &str) -> Result<String, JsError> {
+        let form: HashMap<String, String> = form_urlencoded::parse(form.as_bytes()).into_owned().collect();
+        let get = |k: &str| form.get(k).cloned().unwrap_or_default();
+        let backend = get("backend");
+        let ask = Ask { run: get("run"), baseline: get("baseline"), qubits: get("qubits") };
+        let files = site::receipt_files(&self.db.lock().unwrap(), &backend, &ask).map_err(js_err)?;
+        let name = files[0].0.clone();
+        self.files.extend(files);
+        Ok(name)
     }
 
     /// Empty upload page.

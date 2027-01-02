@@ -13,10 +13,12 @@ use axum::extract::FromRef;
 use axum::routing::get;
 use axum::{middleware, Json, Router};
 use rusqlite::Connection;
+use emmy_noether_signal::Receipt;
 use serde::Deserialize;
 
 use crate::auth::{self, Auth};
 use crate::db;
+use crate::history::{self, Ask};
 use crate::export::ASSETS;
 use crate::import::{self, Step, Upload};
 use crate::launch;
@@ -92,6 +94,8 @@ pub fn router(conn: Connection, auth: Option<Auth>) -> Router {
         .route("/", get(overview))
         .route("/events", get(events_page))
         .route("/audit", get(audit_page))
+        .route("/signals", get(signals_page))
+        .route("/receipt", get(receipt_page))
         .route("/qubit/{backend}/{qubit}", get(qubit_page))
         .route("/import", get(import_page).post(import_upload).layer(DefaultBodyLimit::max(MAX_UPLOAD)))
         .route("/import/assign", get(import_page).post(import_assign))
@@ -99,6 +103,9 @@ pub fn router(conn: Connection, auth: Option<Auth>) -> Router {
         .route("/api/heatmap", get(api_heatmap))
         .route("/api/events", get(api_events))
         .route("/api/audit", get(api_audit))
+        .route("/api/overlay", get(api_overlay))
+        .route("/api/receipt", get(api_receipt))
+        .route("/api/history", get(api_history))
         .route("/api/qubit/{backend}/{qubit}", get(api_qubit))
         .route("/static/{file}", get(static_file));
     if login {
@@ -184,6 +191,43 @@ async fn events_page(State(st): State<AppState>, Query(q): Query<BackendQuery>) 
         None => page(&st, views::empty(L, "")),
         Some(b) => page(&st, views::events(&conn, L, "", &b)?),
     }
+}
+
+async fn signals_page(State(st): State<AppState>, Query(q): Query<BackendQuery>) -> Res<Html<String>> {
+    let db = st.data();
+    let conn = db.lock().unwrap();
+    match pick_backend(&conn, q.backend)? {
+        None => page(&st, views::empty(L, "")),
+        Some(b) => page(&st, views::signals(&conn, L, "", &b, Some(chrono::Utc::now()))?),
+    }
+}
+
+#[derive(Deserialize)]
+struct ReceiptQuery {
+    backend: Option<String>,
+    #[serde(default)]
+    run: String,
+    #[serde(default)]
+    baseline: String,
+    #[serde(default)]
+    qubits: String,
+}
+
+/// Device and receipt; the calculation takes a moment, so it neither holds the
+/// database nor the thread that serves requests.
+async fn make_receipt(db: &Db, backend: &str, ask: &Ask) -> Res<Option<anyhow::Result<Receipt>>> {
+    let Some(h) = history::load(&db.lock().unwrap(), backend)? else { return Ok(None) };
+    let ask = ask.clone();
+    Ok(Some(tokio::task::spawn_blocking(move || h.receipt(&ask, chrono::Utc::now())).await?))
+}
+
+async fn receipt_page(State(st): State<AppState>, Query(q): Query<ReceiptQuery>) -> Res<Html<String>> {
+    let db = st.data();
+    let Some(b) = pick_backend(&db.lock().unwrap(), q.backend)? else { return page(&st, views::empty(L, "")) };
+    let ask = Ask { run: q.run, baseline: q.baseline, qubits: q.qubits };
+    let result = make_receipt(&db, &b, &ask).await?;
+    let conn = db.lock().unwrap();
+    page(&st, views::receipt(&conn, L, "", &b, &ask, result, true)?)
 }
 
 async fn qubit_page(State(st): State<AppState>, Path((backend, qubit)): Path<(String, i64)>) -> Res<Response> {
@@ -335,6 +379,47 @@ async fn api_audit(State(db): State<Db>, Query(q): Query<BackendQuery>) -> Res<R
     Ok(match a {
         Some(a) => ([(header::CONTENT_TYPE, "application/json")], serde_json::to_string_pretty(&a)?).into_response(),
         None => (StatusCode::NOT_FOUND, "no audit for this device").into_response(),
+    })
+}
+
+/// A file to save, named after the device.
+fn download(mime: &'static str, name: String, body: impl IntoResponse) -> Response {
+    ([(header::CONTENT_TYPE, mime.to_string()), (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\""))], body).into_response()
+}
+
+#[derive(Deserialize)]
+struct OverlayQuery {
+    backend: String,
+    #[serde(default)]
+    format: String,
+}
+
+async fn api_overlay(State(db): State<Db>, Query(q): Query<OverlayQuery>) -> Res<Response> {
+    let Some(o) = history::overlay(&db.lock().unwrap(), &q.backend)? else {
+        return Ok((StatusCode::NOT_FOUND, "no signals for this device").into_response());
+    };
+    let name = format!("overlay-{}", views::slug(&q.backend));
+    Ok(if q.format == "parquet" {
+        download("application/vnd.apache.parquet", name + ".parquet", crate::signal::parquet(&o)?)
+    } else {
+        ([(header::CONTENT_TYPE, "application/json")], serde_json::to_string_pretty(&o)? + "\n").into_response()
+    })
+}
+
+async fn api_receipt(State(db): State<Db>, Query(q): Query<ReceiptQuery>) -> Res<Response> {
+    let b = q.backend.unwrap_or_default();
+    Ok(match make_receipt(&db, &b, &Ask { run: q.run, baseline: q.baseline, qubits: q.qubits }).await? {
+        None => (StatusCode::NOT_FOUND, "no measurements of this device").into_response(),
+        Some(Err(e)) => (StatusCode::BAD_REQUEST, format!("{e:#}")).into_response(),
+        Some(Ok(r)) => ([(header::CONTENT_TYPE, "application/json")], serde_json::to_string_pretty(&r)? + "\n").into_response(),
+    })
+}
+
+async fn api_history(State(db): State<Db>, Query(q): Query<BackendQuery>) -> Res<Response> {
+    let b = q.backend.unwrap_or_default();
+    Ok(match history::load(&db.lock().unwrap(), &b)? {
+        None => (StatusCode::NOT_FOUND, "no measurements of this device").into_response(),
+        Some(h) => download("text/csv; charset=utf-8", history::file_name(&b), h.csv),
     })
 }
 
@@ -783,6 +868,47 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn signals_and_receipts_in_the_app() {
+        use crate::{analysis::Settings, audit::Source, signal};
+        use emmy_noether_signal::{Overlay, RunVerdict};
+        let site = Site::new(true);
+        let c = site.login("op", "op-secret", "").await.unwrap();
+        // without measurements (imported with an older version): a hint instead of an error
+        let (s, page) = (site.upload(&c, "dev_a").await.0, site.get("/signals", &c).await.1);
+        assert!(s == StatusCode::OK && page.contains("Qubits by risk") && page.contains("a compiler would use the latest snapshot now"), "{page}");
+        let o: Overlay = serde_json::from_str(&site.get("/api/overlay?backend=dev_a", &c).await.1).unwrap();
+        assert_eq!(o.device, "dev_a");
+
+        // the downloads are enough to confirm the receipt
+        let csv = site.get("/api/history?backend=dev_a", &c).await.1;
+        assert_eq!(o.source_sha256, crate::hash::sha256_hex(csv.as_bytes()));
+        let text = site.get("/api/receipt?backend=dev_a", &c).await.1;
+        let r: Receipt = serde_json::from_str(&text).unwrap();
+        let source = Source { name: "folder/other.csv".into(), sha256: crate::hash::sha256_hex(csv.as_bytes()), ..Default::default() };
+        let p = Profile::builtin(&r.profile).unwrap();
+        let records = import::parse_file(csv.as_bytes()).unwrap();
+        assert_eq!(signal::verify_receipt(&r, &records, &source, &p, &Settings::default(), &[]).unwrap(), Vec::<String>::new());
+        assert_eq!(r.check.run - r.check.baseline, chrono::Duration::days(14));
+
+        // the download of the page is the receipt that the page shows
+        let (s, page) = site.get("/receipt?backend=dev_a&qubits=Q0", &c).await;
+        assert!(s == StatusCode::OK && page.contains("name=\"qubits\"") && page.contains(r.check.verdict.name()));
+        let href = page.split("href=\"/api/receipt").nth(1).unwrap().split('"').next().unwrap().replace("&amp;", "&").replace("&#38;", "&");
+        let again: Receipt = serde_json::from_str(&site.get(&format!("/api/receipt{href}"), &c).await.1).unwrap();
+        assert_eq!(again.used_qubits, [0]);
+        assert!(page.contains(&again.result_sha256), "{href}");
+
+        // outside of the data: no answer; nonsense: a message, not an error page
+        let r: Receipt = serde_json::from_str(&site.get("/api/receipt?backend=dev_a&run=2031-01-01", &c).await.1).unwrap();
+        assert_eq!(r.check.verdict, RunVerdict::Unknown);
+        for q in ["run=yesterday", "qubits=%3Cb%3E", "run=2020-01-01&baseline=2030-01-01", "run=%C3%A4%C3%A4%C3%A4%C3%A4%C3%A4%C3%A4"] {
+            let (s, page) = site.get(&format!("/receipt?backend=dev_a&{q}"), &c).await;
+            assert!(s == StatusCode::OK && page.contains("login-error") && !page.contains("<b>\'"), "{q}: {s}");
+            assert_eq!(site.get(&format!("/api/receipt?backend=dev_a&{q}"), &c).await.0, StatusCode::BAD_REQUEST, "{q}");
+        }
+    }
+
+    #[tokio::test]
     async fn accounts_see_only_their_own_data() {
         let site = Site::new(true);
         let op = site.login("op", "op-secret", "").await.unwrap();
@@ -797,7 +923,7 @@ pub(crate) mod tests {
         for (i, (c, own)) in all.iter().enumerate() {
             for (j, (_, other)) in all.iter().enumerate() {
                 // every page and every address that returns data
-                for uri in ["/", "/events", "/audit", "/import"] {
+                for uri in ["/", "/events", "/audit", "/signals", "/receipt", "/import"] {
                     for uri in [uri.to_string(), format!("{uri}?backend={other}")] {
                         let (s, page) = site.get(&uri, c).await;
                         assert_eq!(s, StatusCode::OK);
@@ -807,7 +933,11 @@ pub(crate) mod tests {
                 }
                 let yes = |s: StatusCode| s == StatusCode::OK;
                 assert_eq!(yes(site.get(&format!("/qubit/{other}/0"), c).await.0), i == j);
-                assert_eq!(yes(site.get(&format!("/api/audit?backend={other}"), c).await.0), i == j);
+                for api in ["audit", "overlay", "receipt", "history"] {
+                    let (s, text) = site.get(&format!("/api/{api}?backend={other}"), c).await;
+                    assert_eq!((yes(s), text.contains(other)), (i == j, i == j), "{own}: {api} of {other}");
+                }
+                assert_eq!(yes(site.get(&format!("/api/overlay?backend={other}&format=parquet"), c).await.0), i == j);
                 let n = |t: String, key: &str| serde_json::from_str::<serde_json::Value>(&t).map(|v| if key.is_empty() { v.as_array().unwrap().len() } else { v[key].as_array().unwrap().len() }).unwrap_or(0);
                 assert_eq!(n(site.get(&format!("/api/heatmap?backend={other}&param=t1"), c).await.1, "cells") > 0, i == j);
                 assert_eq!(n(site.get(&format!("/api/qubit/{other}/0"), c).await.1, "") > 0, i == j);

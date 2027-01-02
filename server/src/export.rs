@@ -12,7 +12,7 @@ use rusqlite::Connection;
 use crate::audit::Audit;
 use crate::db;
 use crate::site::{self, Options};
-use crate::views::{self, Links, LoginPage};
+use crate::views::{self, Links, LoginPage, StartPage};
 
 const L: Links = Links::Static;
 
@@ -66,6 +66,11 @@ pub fn export(conn: &Connection, out: &Path, mut options: Options, wasm: Option<
 
     let files = site::files(conn)?;
     match files.first() {
+        Some((name, _)) if options.start => {
+            write("index.html", StartPage::new(L, name, options.import).render()?.as_bytes())?;
+            // the address of the former sign-in page
+            write("login.html", b"<!DOCTYPE html><meta charset=\"utf-8\"><title>Emmy Noether</title><meta http-equiv=\"refresh\" content=\"0; url=index.html\"><a href=\"index.html\">Emmy Noether</a>\n")?;
+        }
         Some((_, first)) => write("index.html", site::render(conn, &options, first)?.as_bytes())?,
         None => write("index.html", site::page(views::empty(L, &options.banner), &options)?.as_bytes())?,
     }
@@ -111,6 +116,15 @@ mod tests {
         let login = fs::read_to_string(dir.path().join("login.html")).unwrap();
         assert!(!login.contains("class=\"notice\"") && index.contains("class=\"notice\""));
         assert!(login.contains("id=\"username\"") && login.contains("type=\"password\""));
+        // open demo: a start page for everybody, no sign-in
+        let open = tempfile::tempdir().unwrap();
+        export(&conn, open.path(), Options { start: true, ..Default::default() }, Some(wasm.path())).unwrap();
+        let read = |f: &str| fs::read_to_string(open.path().join(f)).unwrap();
+        let start = read("index.html");
+        assert!(start.contains("Open demo") && start.contains("id=\"features\"") && start.contains("href=\"import.html\""));
+        assert!(!start.contains("<form") && read("login.html").contains("url=index.html"));
+        let first = start.split("btn-primary wide\" href=\"").nth(1).unwrap().split('"').next().unwrap();
+        assert!(!read(first).contains("gate.js") && !read(first).contains("signout"));
         // `login.html?signout` is a valid target too
         let strip = |t: &str| t.split(['?', '#']).next().unwrap().to_string();
         // collect href / src / data-src targets of all pages and check they exist
@@ -126,13 +140,13 @@ mod tests {
             }
             out
         };
-        for entry in fs::read_dir(dir.path()).unwrap() {
+        for entry in fs::read_dir(dir.path()).unwrap().chain(fs::read_dir(open.path()).unwrap()) {
             let path = entry.unwrap().path();
             if path.extension().is_some_and(|e| e == "html") {
                 let html = fs::read_to_string(&path).unwrap();
                 assert!(!html.contains("href=\"/"), "absolute link in {}", path.display());
                 for t in re_attr(&html) {
-                    assert!(dir.path().join(strip(&t)).exists(), "{} links to missing {t}", path.display());
+                    assert!(path.with_file_name(strip(&t)).exists() || t.starts_with('#'), "{} links to missing {t}", path.display());
                 }
             }
         }

@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use emmy_noether_server::{analysis, audit, auth, browser, db, export, hash, import, launch, mail, profiles, signal, site, views, web};
+use emmy_noether_server::{analysis, audit, auth, browser, db, export, hash, history, import, launch, mail, profiles, signal, site, views, web};
 use emmy_noether_signal::{decide, Decision, FileHash, Policy, Receipt, RECEIPT_SCHEMA};
 
 #[derive(Parser)]
@@ -172,6 +172,10 @@ enum Cmd {
         /// page that analyses files inside the visitor's browser
         #[arg(long, value_name = "DIR")]
         browser_import: Option<PathBuf>,
+        /// Open demo: a start page with the features and a button to the data
+        /// instead of a sign-in
+        #[arg(long)]
+        open_demo: bool,
         #[command(flatten)]
         login: LoginArgs,
     },
@@ -345,12 +349,6 @@ fn replace_file(path: &std::path::Path, data: &[u8]) -> Result<()> {
         .with_context(|| format!("cannot write {}", path.display()))
 }
 
-/// Time of a run; a date alone means the end of that day.
-fn run_time(text: &str) -> Result<chrono::DateTime<chrono::Utc>> {
-    let t = analysis::parse_time(text).with_context(|| format!("'{text}' is not a time (use e.g. 2026-12-24T06:00Z)"))?;
-    Ok(if text.trim().len() == 10 { t + chrono::Duration::seconds(86_399) } else { t })
-}
-
 /// Ctrl+C or, on Unix, SIGTERM (`docker stop`, systemd). A program that runs
 /// as process 1 of a container has to handle both itself.
 async fn stop_signal() {
@@ -496,16 +494,16 @@ async fn run(cli: Cli, launched: bool) -> Result<u8> {
         }
         Cmd::Check { file, device, baseline, run, qubits, profile } => {
             let (records, profile, _) = read(&file, &profile)?;
-            let c = signal::check_run(&records, &device, &profile, &analysis::Settings::default(), run_time(&baseline)?, run_time(&run)?, &qubits)?;
+            let c = signal::check_run(&records, &device, &profile, &analysis::Settings::default(), history::run_time(&baseline)?, history::run_time(&run)?, &qubits)?;
             println!("{}", serde_json::to_string_pretty(&c)?);
             return Ok(c.verdict.exit_code());
         }
         Cmd::Receipt { file, device, run, baseline, days, qubits, attach, out, profile } => {
             let (records, profile, sha256) = read(&file, &profile)?;
             let source = audit::Source { name: file.display().to_string(), sha256, ..Default::default() };
-            let run = run_time(&run)?;
+            let run = history::run_time(&run)?;
             let baseline = match baseline {
-                Some(b) => run_time(&b)?,
+                Some(b) => history::run_time(&b)?,
                 None => run - chrono::Duration::days(days.into()),
             };
             let now = chrono::Utc::now();
@@ -583,11 +581,11 @@ async fn run(cli: Cli, launched: bool) -> Result<u8> {
             }
             println!("\nCustom profile: copy server/profiles/*.toml, edit, and pass its path to --profile.");
         }
-        Cmd::Export { out, banner, browser_import, login } => {
+        Cmd::Export { out, banner, browser_import, open_demo, login } => {
             let conn = db::open(&db_path(cli.db)?)?;
-            let gate = (!login.no_login).then(|| auth::static_token(&login.user, &login.password));
+            let gate = (!login.no_login && !open_demo).then(|| auth::static_token(&login.user, &login.password));
             let signed = gate.is_some();
-            let options = site::Options { banner, gate, ..Default::default() };
+            let options = site::Options { banner, gate, start: open_demo, ..Default::default() };
             let n = export::export(&conn, &out, options, browser_import.as_deref())?;
             println!("{n} files written to {}", out.display());
             if signed {

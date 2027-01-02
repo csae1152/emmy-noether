@@ -175,9 +175,11 @@ Static export (no server needed, e.g. for GitHub Pages):
 cd site && python3 -m http.server 8090      # check locally: http://localhost:8090
 ```
 
-The workflow `.github/workflows/pages.yml` does exactly this with the
-synthetic demo data on every push to `main` and publishes the result on
-GitHub Pages.
+With `--open-demo`, the site has no sign-in. It begins with a start page that
+shows the features and a button to the data; `login.html` leads there as well.
+
+The workflow `.github/workflows/pages.yml` exports such an open demo with
+synthetic data on every push to `main` and publishes it on GitHub Pages.
 
 ## Data audit
 
@@ -217,6 +219,14 @@ estimate possible) independent noise is assumed.
 device changed between two benchmark runs. `receipt` puts that answer, what the
 data could have shown, and the hashes of all files into a document to enclose
 with a benchmark result. See [`signal/README.md`](../signal/README.md).
+
+The app shows the same on the pages *Compiler signals* and *Receipt*. On the
+latter, two times and the qubits used are enough; the receipt is a JSON file.
+For this, the database keeps the imported measurements of every device (since
+0.6; import older files again). They can be downloaded in the standard format, and
+`emmy-noether verify-receipt receipt-….json --input history-….csv` confirms a
+receipt from the app. In a static export, the page shows one example; for files
+analysed in the browser, the runs can be chosen.
 
 ## What else changed: cryostat, laser, log
 
@@ -345,6 +355,8 @@ pilot partner shows which of them matter.
 | `src/auth.rs`, `templates/login.html`, `templates/register.html`, `templates/password.html`, `static/gate.js` | Sign-in and accounts: sessions, middleware, pages, static-site gate |
 | `src/mail.rs`, `templates/mail.html` | Registration mail: SMTP or files |
 | `src/site.rs`, `static/local.js`, `../wasm/` | Pages by file name; upload page that runs in the browser |
+| `src/history.rs`, `templates/signals.html`, `templates/receipt.html` | Stored measurements, pages for compiler signals and receipts |
+| `templates/start.html` | Start page of an open demo |
 | `src/audit.rs`, `templates/audit.html` | Data audit: verdicts, power, audit trail |
 | `src/context.rs` | Readings and logs: changes, device-wide events, probability by chance |
 | `src/table.rs`, `src/mapping.rs`, `templates/assign.html` | Reading CSV and spreadsheets; assignment of columns and units |

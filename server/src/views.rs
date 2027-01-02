@@ -9,12 +9,15 @@ use std::collections::HashMap;
 
 use anyhow::Result;
 use askama::Template;
+use chrono::{DateTime, Utc};
+use emmy_noether_signal::{decide, ChangeUnit, Decision, FindingKind, Gap, Policy, Receipt, RunVerdict, ShiftState};
 use rusqlite::Connection;
 
 use crate::analysis::Status;
 use crate::audit::{self, Audit, Finding, Verdict};
 use crate::profiles::Transform;
 use crate::db;
+use crate::history::{self, Ask};
 use crate::import::{header_key, Assignment, ContextSummary, Summary};
 use crate::context::{self, Change, Incident, Match};
 use crate::mapping::{self, Layout, QubitFrom, Unit};
@@ -59,6 +62,37 @@ impl Links {
         match self {
             Links::Server => format!("/api/audit?backend={backend}"),
             Links::Static => format!("data/audit-{}.json", slug(backend)),
+        }
+    }
+    pub fn signals(&self, backend: &str) -> String {
+        match self {
+            Links::Server => format!("/signals?backend={backend}"),
+            Links::Static => format!("signals-{}.html", slug(backend)),
+        }
+    }
+    pub fn overlay_data(&self, backend: &str) -> String {
+        match self {
+            Links::Server => format!("/api/overlay?backend={backend}"),
+            Links::Static => format!("data/overlay-{}.json", slug(backend)),
+        }
+    }
+    pub fn receipt(&self, backend: &str) -> String {
+        match self {
+            Links::Server => format!("/receipt?backend={backend}"),
+            Links::Static => format!("receipt-{}.html", slug(backend)),
+        }
+    }
+    pub fn receipt_data(&self, backend: &str, ask: &Ask) -> String {
+        let text = |s: &str| s.trim().replace('+', "%2B").replace(' ', ",");
+        match self {
+            Links::Server => format!("/api/receipt?backend={backend}&run={}&baseline={}&qubits={}", text(&ask.run), text(&ask.baseline), text(&ask.qubits)),
+            Links::Static => format!("data/receipt-{}.json", slug(backend)),
+        }
+    }
+    pub fn history(&self, backend: &str) -> String {
+        match self {
+            Links::Server => format!("/api/history?backend={backend}"),
+            Links::Static => format!("data/{}", history::file_name(backend)),
         }
     }
     pub fn qubit(&self, backend: &str, qubit: i64) -> String {
@@ -118,6 +152,8 @@ pub struct Nav {
     pub events_href: String,
     /// Empty without data.
     pub audit_href: String,
+    pub signals_href: String,
+    pub receipt_href: String,
     /// Style sheet to put into the page itself: a single file without
     /// navigation and scripts. Empty for normal pages.
     pub inline_css: String,
@@ -150,6 +186,8 @@ impl Nav {
             overview_href: if current.is_empty() { home.into() } else { links.overview(current, None) },
             events_href: if current.is_empty() { if links == Links::Server { "/events" } else { home }.into() } else { links.events(current) },
             audit_href: if current.is_empty() { String::new() } else { links.audit(current) },
+            signals_href: if current.is_empty() { String::new() } else { links.signals(current) },
+            receipt_href: if current.is_empty() { String::new() } else { links.receipt(current) },
             inline_css: String::new(),
             import_href: if links == Links::Server { "/import".into() } else { String::new() },
             css: links.asset("app.css"),
@@ -179,7 +217,7 @@ pub trait HasNav {
 macro_rules! has_nav {
     ($($t:ty),*) => { $(impl HasNav for $t { fn nav_mut(&mut self) -> &mut Nav { &mut self.nav } })* };
 }
-has_nav!(OverviewPage, EventsPage, QubitPage, EmptyPage, ImportPage, AssignPage, AuditPage);
+has_nav!(OverviewPage, EventsPage, QubitPage, EmptyPage, ImportPage, AssignPage, AuditPage, SignalsPage, ReceiptPage);
 
 /// Upload form and, after an import, its result.
 #[derive(Template)]
@@ -274,6 +312,8 @@ impl ImportPage {
             self.nav.overview_href = links.overview(b, None);
             self.nav.events_href = links.events(b);
             self.nav.audit_href = links.audit(b);
+            self.nav.signals_href = links.signals(b);
+            self.nav.receipt_href = links.receipt(b);
             for o in &mut self.nav.backends {
                 o.selected = o.label == *b;
             }
@@ -1269,4 +1309,247 @@ pub fn audit_file(conn: &Connection, backend: &str, css: &str) -> Result<AuditPa
         data_href: String::new(),
         file_name: String::new(),
     })
+}
+
+// ---------------------------------------------------------------------------
+// Compiler signals and receipts
+// ---------------------------------------------------------------------------
+
+#[derive(Template)]
+#[template(path = "signals.html")]
+pub struct SignalsPage {
+    pub nav: Nav,
+    pub device: String,
+    /// `None` if the device was imported before the measurements were kept.
+    pub view: Option<SignalsView>,
+    pub json_href: String,
+    /// Empty in a static site.
+    pub parquet_href: String,
+    pub file_name: String,
+}
+
+pub struct SignalsView {
+    pub usable: usize,
+    pub total: usize,
+    pub recent: usize,
+    pub until: String,
+    pub margin: String,
+    pub days: String,
+    pub shifts: Vec<String>,
+    /// What a consumer with the default limits does now: (verdict, sentence).
+    pub now: Option<(&'static str, String)>,
+    pub rows: Vec<SignalRow>,
+}
+
+pub struct SignalRow {
+    pub qubit: u32,
+    pub href: String,
+    /// In percent; `None`: not rated.
+    pub risk: Option<u32>,
+    pub high: bool,
+    pub n_effective: String,
+    pub notes: Vec<String>,
+}
+
+fn risk_percent(r: f64) -> u32 {
+    (100.0 * r).round() as u32
+}
+
+/// `now`: time of reading, for the verdict of the fallback contract; `None` in
+/// a static page, which does not know when it is read.
+pub fn signals(conn: &Connection, links: Links, banner: &str, backend: &str, now: Option<DateTime<Utc>>) -> Result<SignalsPage> {
+    let all = db::backends(conn)?;
+    let info = db::param_map(conn, backend)?;
+    let label = |n: &str| info.get(n).map_or(n.to_string(), |p| p.label.clone());
+    let overlay = history::overlay(conn, backend)?;
+    let view = overlay.map(|o| -> Result<SignalsView> {
+        let decision = now.map(|now| match decide(serde_json::to_string(&o), backend, &Policy::default(), now) {
+            Decision::Overlay(_) => ("pass", "With the default limits, a compiler would use these signals now.".to_string()),
+            Decision::Snapshot(r) => ("warn", format!("With the default limits, a compiler would use the latest snapshot now ({r}).")),
+        });
+        let mut rows: Vec<SignalRow> = o
+            .qubits
+            .iter()
+            .map(|q| {
+                let mut notes = Vec::new();
+                for x in &q.quantities {
+                    if let Some(s) = &x.recent_shift {
+                        let state = if s.state == ShiftState::Confirmed { "shift" } else { "possible shift" };
+                        let way = match s.worse {
+                            Some(true) => " to worse",
+                            Some(false) => " to better",
+                            None => "",
+                        };
+                        let wide = if s.device_wide { ", device-wide" } else { "" };
+                        notes.push(format!("{}: {state}{way} on {}{wide}", label(&x.name), s.at.format("%Y-%m-%d")));
+                    }
+                }
+                notes.extend(q.reasons.iter().map(|g| match g {
+                    Gap::MissingQuantity => "Not rated: a quantity is missing".to_string(),
+                    Gap::TooFewValues => "Not rated: too few values".into(),
+                    Gap::StaleValue => "Not rated: an old value is being repeated".into(),
+                    Gap::NotRated => "Not rated: no quantity with a known better or worse".into(),
+                    Gap::Other => "Not rated".into(),
+                }));
+                SignalRow {
+                    qubit: q.qubit,
+                    href: links.qubit(backend, q.qubit as i64),
+                    risk: q.risk_score.map(risk_percent),
+                    high: q.risk_score.is_some_and(|r| r >= 0.5),
+                    n_effective: if q.usable { format!("{:.0}", q.n_effective) } else { "–".into() },
+                    notes,
+                }
+            })
+            .collect();
+        rows.sort_by_key(|r| (std::cmp::Reverse(r.risk), r.qubit));
+        Ok(SignalsView {
+            usable: o.qubits.iter().filter(|q| q.usable).count(),
+            total: o.qubits.len(),
+            recent: o.qubits.iter().filter(|q| q.recent_shift).count(),
+            until: o.data_until.format("%Y-%m-%d %H:%M UTC").to_string(),
+            margin: format!("{:.0} %", 100.0 * o.risk_margin),
+            days: format!("{}", o.recent_days),
+            shifts: o
+                .device_shifts
+                .iter()
+                .map(|s| format!("{}: {} on {} qubits", s.at.format("%Y-%m-%d"), if s.state == ShiftState::Confirmed { "shift" } else { "possible shift" }, s.qubits))
+                .collect(),
+            now: decision,
+            rows,
+        })
+    });
+    Ok(SignalsPage {
+        nav: Nav::new(links, &all, backend, "signals", banner),
+        device: backend.into(),
+        view: view.transpose()?,
+        json_href: links.overlay_data(backend),
+        parquet_href: if links == Links::Server { format!("/api/overlay?backend={backend}&format=parquet") } else { String::new() },
+        file_name: format!("overlay-{}", slug(backend)),
+    })
+}
+
+#[derive(Template)]
+#[template(path = "receipt.html")]
+pub struct ReceiptPage {
+    pub nav: Nav,
+    pub device: String,
+    /// The measurements are there.
+    pub available: bool,
+    /// Other runs can be entered.
+    pub form: bool,
+    pub ask: Ask,
+    pub error: String,
+    pub view: Option<ReceiptView>,
+    pub json_href: String,
+    pub history_href: String,
+    pub file_name: String,
+    pub history_name: String,
+}
+
+pub struct ReceiptView {
+    pub verdict: &'static str,
+    pub title: &'static str,
+    pub text: &'static str,
+    pub provisional: bool,
+    pub note: String,
+    pub findings: Vec<String>,
+    pub limits: Vec<(String, String, String)>,
+    pub relative: bool,
+    /// Qubits in use were given.
+    pub single: bool,
+    pub memory: String,
+    pub data: String,
+    pub data_verdict: String,
+    pub r: Receipt,
+}
+
+fn receipt_view(r: Receipt, info: &HashMap<String, db::ParamInfo>) -> ReceiptView {
+    let label = |n: &str| info.get(n).map_or(n.to_string(), |p| p.label.clone());
+    let (verdict, title, text) = match r.check.verdict {
+        RunVerdict::Clean => ("pass", "No change found", "No sign that the device changed between the two runs. The table below says what could have been missed."),
+        RunVerdict::Affected => ("fail", "The device changed", "The two runs should not be compared. Take a new baseline."),
+        RunVerdict::Unknown => ("warn", "No answer possible", "The calibration data do not allow an answer for these times."),
+    };
+    let findings = r.check.findings.iter().map(|f| {
+        let what = match f.kind {
+            FindingKind::DeviceShift => "Level shift on many qubits",
+            FindingKind::DeviceChange => "Many qubits on another level than at the baseline",
+            FindingKind::QubitShift => "Level shift on a qubit in use",
+            FindingKind::QubitChange => "Qubit in use on another level than at the baseline",
+        };
+        let at = f.at.map_or(String::new(), |t| format!(" on {}", t.format("%Y-%m-%d")));
+        let q = if f.qubits.len() > 8 { format!("{} qubits", f.qubits.len()) } else { f.qubits.iter().map(|q| format!("Q{q}")).collect::<Vec<_>>().join(", ") };
+        format!("{what}{at}: {q} ({})", f.quantities.iter().map(|n| label(n)).collect::<Vec<_>>().join(", "))
+    });
+    let show = |v: Option<f64>, u: ChangeUnit| match (v, u) {
+        (None, _) => "–".to_string(),
+        (Some(v), ChangeUnit::Relative) => format!("× {:.2}", 1.0 + v),
+        (Some(v), ChangeUnit::Absolute) => format!("{v:.3e}"),
+    };
+    ReceiptView {
+        verdict,
+        title,
+        text,
+        provisional: r.check.provisional,
+        note: r.check.note.clone().unwrap_or_default(),
+        findings: findings.collect(),
+        limits: r.limits.iter().map(|l| (label(&l.quantity), show(l.all_qubits, l.unit), show(l.single_qubit, l.unit))).collect(),
+        single: !r.used_qubits.is_empty(),
+        relative: r.limits.iter().any(|l| l.unit == ChangeUnit::Relative),
+        memory: match r.memory.min_hurst {
+            Some(h) => format!("With {} values per series, a Hurst exponent of {h:.2} or more is told from independent noise with 80 % probability.", r.memory.values),
+            None => format!("{} values per series are too few to tell long memory from independent noise.", r.memory.values),
+        },
+        data: format!("{} series without findings, {} with warnings, {} not usable", r.data.pass, r.data.warn, r.data.fail),
+        data_verdict: r.data.verdict.clone(),
+        r,
+    }
+}
+
+/// `result`: the receipt or why there is none; `None`: no measurements stored.
+/// `form`: other runs can be entered (not in a static site).
+pub fn receipt(conn: &Connection, links: Links, banner: &str, backend: &str, ask: &Ask, result: Option<Result<Receipt>>, form: bool) -> Result<ReceiptPage> {
+    let all = db::backends(conn)?;
+    let info = db::param_map(conn, backend)?;
+    let available = result.is_some();
+    let (view, error) = match result {
+        None => (None, String::new()),
+        Some(Ok(r)) => (Some(receipt_view(r, &info)), String::new()),
+        Some(Err(e)) => (None, format!("{e:#}")),
+    };
+    // the times used, so that the form shows what the result is about
+    let mut ask = ask.clone();
+    if let Some(v) = &view {
+        let t = |t: DateTime<Utc>| t.format("%Y-%m-%dT%H:%M:%S").to_string();
+        (ask.run, ask.baseline) = (t(v.r.check.run), t(v.r.check.baseline));
+    }
+    Ok(ReceiptPage {
+        nav: Nav::new(links, &all, backend, "receipt", banner),
+        device: backend.into(),
+        available,
+        form,
+        json_href: links.receipt_data(backend, &ask),
+        history_href: links.history(backend),
+        file_name: format!("receipt-{}.json", slug(backend)),
+        history_name: history::file_name(backend),
+        ask,
+        error,
+        view,
+    })
+}
+
+/// Start page of an open demo.
+#[derive(Template)]
+#[template(path = "start.html")]
+pub struct StartPage {
+    pub css: String,
+    pub emblem: String,
+    pub demo_href: String,
+    pub import: bool,
+}
+
+impl StartPage {
+    pub fn new(links: Links, demo_href: &str, import: bool) -> StartPage {
+        StartPage { css: links.asset("app.css"), emblem: links.asset("emblem.svg"), demo_href: demo_href.into(), import }
+    }
 }

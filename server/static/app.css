@@ -291,3 +291,23 @@ html:has(.features) { scroll-behavior: smooth; }
   .features h2 { font-size: 25px; }
 }
 @media (prefers-reduced-motion: reduce) { html:has(.features) { scroll-behavior: auto; } }
+
+/* ---- compiler signals, receipts, start page ---- */
+.risk { display: inline-flex; align-items: center; gap: 10px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.risk-bar { width: 110px; height: 8px; border-radius: 4px; background: var(--rule); overflow: hidden; }
+.risk-bar i { display: block; height: 100%; border-radius: 4px; background: var(--accent); }
+.risk.high .risk-bar i { background: var(--sync); }
+pre.code { background: var(--field); border: 1px solid var(--rule); border-radius: 8px; padding: 12px 14px; overflow-x: auto; font-size: 12.5px; line-height: 1.5; }
+.receipt-form { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; gap: 14px; align-items: end; }
+.receipt-form .field { margin: 0; }
+.receipt-form .btn-primary { width: auto; padding-left: 18px; padding-right: 18px; }
+.receipt-answer { border-left: 4px solid var(--rule); }
+.receipt-answer.pass { border-left-color: #3fae7c; }
+.receipt-answer.warn { border-left-color: var(--warning); }
+.receipt-answer.fail { border-left-color: var(--critical); }
+table.origin td:first-child { white-space: nowrap; }
+table.origin code { overflow-wrap: anywhere; }
+.start-what { display: none; }
+@media (max-width: 860px) { .login-card-head .start-what { display: block; margin-bottom: 10px; } }
+.start-second { margin-top: 10px; }
+@media (max-width: 900px) { .receipt-form { grid-template-columns: minmax(0, 1fr); } .risk-bar { width: 60px; } }

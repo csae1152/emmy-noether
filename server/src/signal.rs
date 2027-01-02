@@ -5,7 +5,8 @@
 //! state, so nothing is interpolated, nothing recent is left out, and a value
 //! that is merely repeated does not count as a new measurement.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{LazyLock, Mutex};
 
 use anyhow::{bail, Result};
 use chrono::{DateTime, Duration, Utc};
@@ -621,6 +622,11 @@ fn limits(records: &[Record], device: &str, p: &Profile, s: &Settings, baseline:
 
 /// Smallest Hurst exponent told from independent noise at the 5 % level.
 fn memory_limit(values: usize) -> MemoryLimit {
+    static KNOWN: LazyLock<Mutex<HashMap<usize, MemoryLimit>>> = LazyLock::new(Mutex::default);
+    crate::history::remembered(&KNOWN, values, || simulate_memory_limit(values))
+}
+
+fn simulate_memory_limit(values: usize) -> MemoryLimit {
     let alphas = |h: f64, seed: u64| -> Vec<f64> {
         (0..SIMULATIONS as u64)
             .filter_map(|i| estimate_hurst_dfa(&generate_colored_noise(values, h, seed + i), 4, (values / 4).max(5)))
@@ -651,7 +657,9 @@ pub fn receipt(records: &[Record], source: &Source, device: &str, p: &Profile, s
     let own: Vec<Record> = records.iter().filter(|r| r.backend == device).cloned().collect();
     let (series, _, _) = analyse_all(&own, p, s);
     let found = events(&series, p, s);
-    let Some(a) = audit::audit(source, &own, &series, &found, p, s, now).pop() else {
+    // only what identifies the file: the hash of the audit must not depend on who reads it
+    let source = Source { name: file_name(&source.name), sha256: source.sha256.clone(), ..Default::default() };
+    let Some(a) = audit::audit(&source, &own, &series, &found, p, s, now).pop() else {
         bail!("no series of '{device}' could be analysed");
     };
     let name = |v: serde_json::Value| v.as_str().unwrap_or_default().to_string();
@@ -666,7 +674,7 @@ pub fn receipt(records: &[Record], source: &Source, device: &str, p: &Profile, s
         issued_at: now,
         program: concat!("emmy-noether ", env!("CARGO_PKG_VERSION")).into(),
         profile: p.name.clone(),
-        input: FileHash { name: file_name(&source.name), sha256: source.sha256.clone() },
+        input: FileHash { name: source.name.clone(), sha256: source.sha256.clone() },
         attachments,
         used_qubits: used,
         check,

@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Compiler signals · {{ device }}{% endblock %}
+{% block content %}
+{% if let Some(v) = view %}
+<div class="audit-head">
+  <div><h1>Compiler signals: {{ device }}</h1>
+  <p class="caption">How far can the latest calibration be trusted, qubit by qubit? For layout, routing and job queues. Whether using these signals
+    improves results on your hardware has to be tested; log them first before acting on them.</p></div>
+  <p class="import-links no-print"><a class="btn-secondary" href="{{ json_href }}" download="{{ file_name }}.json">Download JSON</a>
+  {% if !parquet_href.is_empty() %}<a class="btn-secondary" href="{{ parquet_href }}" download="{{ file_name }}.parquet">Parquet</a>{% endif %}</p>
+</div>
+<section class="kpis">
+  <div class="kpi"><span class="kpi-label">Rated qubits</span><span class="kpi-value">{{ v.usable }}</span><span class="kpi-sub">of {{ v.total }}</span></div>
+  <div class="kpi"><span class="kpi-label">With a recent shift</span><span class="kpi-value">{{ v.recent }}</span><span class="kpi-sub">in the last {{ v.days }} days</span></div>
+  <div class="kpi"><span class="kpi-label">Device-wide shifts</span><span class="kpi-value">{{ v.shifts.len() }}</span><span class="kpi-sub">in the last {{ v.days }} days</span></div>
+  <div class="kpi"><span class="kpi-label">Data until</span><span class="kpi-value small">{{ v.until }}</span></div>
+</section>
+{% if let Some((state, text)) = v.now %}<section class="panel"><p><span class="verdict {{ state }}">{% if *state == "pass" %}use{% else %}snapshot{% endif %}</span> {{ text }}</p>
+  <p class="caption">Default limits: the latest calibration is at most 48 hours old, and at least half of the qubits are rated. Otherwise the snapshot is used and the reason is reported.</p></section>{% endif %}
+{% if !v.shifts.is_empty() %}<section class="panel"><h2>Recent device-wide shifts</h2><ul>{% for s in v.shifts %}<li>{{ s }}</li>{% endfor %}</ul>
+  <p class="caption">In the first days only some of the affected qubits are recognised one by one. Be careful with the others as well.</p></section>{% endif %}
+<section class="panel">
+  <h2>Qubits by risk</h2>
+  <p class="caption">Risk: estimated probability that at the next calibration at least one quantity is worse than now by more than {{ v.margin }}. It rates the
+    latest values, not the qubit: a reliably bad qubit has a low risk. Independent measurements: how many the current level is based on.</p>
+  <div class="scroll"><table class="data"><thead><tr><th>Qubit</th><th>Risk</th><th class="num">Independent measurements</th><th>Notes</th></tr></thead><tbody>
+  {% for r in v.rows %}<tr><td><a href="{{ r.href }}">Q{{ r.qubit }}</a></td>
+    <td>{% if let Some(p) = r.risk %}<span class="risk{% if r.high %} high{% endif %}"><span class="risk-bar"><i style="width:{{ p }}%"></i></span>{{ p }} %</span>{% else %}<span class="hint">not rated</span>{% endif %}</td>
+    <td class="num">{{ r.n_effective }}</td><td>{% for n in r.notes %}{{ n }}{% if !loop.last %}<br>{% endif %}{% endfor %}</td></tr>
+  {% endfor %}</tbody></table></div>
+</section>
+<section class="panel no-print">
+  <h2>Use it in a compiler</h2>
+  <pre class="code">import emmy_noether as en
+overlay, reason = en.load_overlay("{{ file_name }}.json", "{{ device }}")
+if overlay is None:
+    print("using the snapshot:", reason)</pre>
+  <p class="caption">On the command line: <code>emmy-noether overlay history.csv</code> writes the file, <code>emmy-noether verify-overlay</code> says whether it may be used.</p>
+</section>
+{% else %}<section class="panel"><h2>{{ device }}</h2><p>This device was imported with an older version that did not keep the single measurements.
+  Import its file again to see this page.</p></section>{% endif %}
+{% endblock %}

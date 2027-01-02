@@ -9,6 +9,7 @@ use crate::analysis::{self, Record, Settings};
 use crate::db;
 use crate::audit::{self, Source};
 use crate::context;
+use crate::history;
 use crate::mapping::{Layout, Mapping, STANDARD};
 use crate::profiles::{ParamSpec, Profile};
 use crate::table::Table;
@@ -96,6 +97,7 @@ pub fn run(db: &Mutex<Connection>, source: &Source, records: &[Record], profile:
     let before = db::backends(&conn)?;
     db::store(&mut conn, &source.name, &profile.name, &specs, &series, &events)?;
     db::store_audits(&mut conn, &audits)?;
+    history::store(&mut conn, records, &backends, profile, s, chrono::Utc::now())?;
     let sync = events.iter().filter(|e| e.synchronous).count();
     Ok(Summary {
         rows: records.len(),

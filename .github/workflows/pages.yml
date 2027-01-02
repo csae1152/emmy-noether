@@ -76,6 +76,7 @@ jobs:
           done
           ./target/release/emmy-noether --db demo.db export --out site \
             --browser-import wasm/pkg \
+            --open-demo \
             --banner "Demo with synthetic calibration data – no real device"
 
       - uses: actions/configure-pages@v5
